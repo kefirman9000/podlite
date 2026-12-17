@@ -92,6 +92,8 @@ class Player:
         self.req = 0
         self.loaded = False          # a file is loaded (or loading)
         self.pending_seek = 0.0
+        self.viz_on = False
+        self.level = None            # (left, right, peak) 0..1, updated ~15x/s while the visualizer is on
         self.status = {"pos": 0.0, "dur": 0.0, "paused": True, "idle": True, "speed": 1.0, "volume": 100}
 
     # ---------- lifecycle ----------
@@ -192,6 +194,29 @@ class Player:
     def stop(self):
         self.cmds.put(("stop", None))
 
+    def set_viz(self, on):
+        self.viz_on = bool(on)
+        if on:
+            self.cmds.put(("cmd", ["af", "add", "@viz:lavfi=[astats=metadata=1:reset=1:measure_overall=Peak_level]"]))
+        else:
+            self.cmds.put(("cmd", ["af", "remove", "@viz"]))
+            self.level = None
+
+    def _read_level(self):
+        md = self._get("af-metadata/viz", None)
+        if not isinstance(md, dict):
+            self.level = None
+            return
+
+        def lin(key):
+            try:
+                return max(0.0, min(1.0, (float(md.get(key, "-90")) + 50.0) / 50.0))
+            except ValueError:
+                return 0.0
+        left = lin("lavfi.astats.1.RMS_level")
+        right = lin("lavfi.astats.2.RMS_level") if "lavfi.astats.2.RMS_level" in md else left
+        self.level = (left, right, lin("lavfi.astats.Overall.Peak_level"))
+
     def alive(self):
         return bool(self.proc and self.proc.poll() is None and self.thread and self.thread.is_alive())
 
@@ -231,10 +256,11 @@ class Player:
 
     def _loop(self):
         last_poll = 0.0
+        last_level = 0.0
         while not self.stopping:
             try:
                 try:
-                    kind, arg = self.cmds.get(timeout=0.1)
+                    kind, arg = self.cmds.get(timeout=0.06 if self.viz_on else 0.1)
                 except queue.Empty:
                     kind = None
                 if kind == "quit":
@@ -258,6 +284,10 @@ class Player:
                 elif kind == "cmd":
                     self._request(arg)
                 now = time.time()
+                if self.viz_on and now - last_level >= 0.06 and not self.status.get("idle", True) \
+                        and not self.status.get("paused", True):
+                    last_level = now
+                    self._read_level()
                 if now - last_poll >= self.POLL or kind:
                     last_poll = now
                     st = {

@@ -14,7 +14,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import android.content.Context
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -74,7 +79,13 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(60_000, 240_000, 2_500, 5_000) // big buffer rides out network blips
             .build()
-        player = ExoPlayer.Builder(this)
+        // Taps decoded audio for the visualizer; Viz ignores it unless the visualizer is on screen.
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
+                                        enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(TeeAudioProcessor(Viz))).build()
+        }
+        player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
             .setLoadControl(load)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -95,6 +106,35 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         AppLog.i("service created | ${AppLog.deviceState(this)}")
         restoreLast()
         handler.postDelayed(tick, 10_000)
+        WidgetUi.push(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            WidgetUi.ACTION_NEXT -> { if (player.mediaItemCount > 0) skipToNext(); return START_NOT_STICKY }
+            WidgetUi.ACTION_BACK -> { if (player.mediaItemCount > 0) player.seekBack(); return START_NOT_STICKY }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    // ================= radio =================
+    var station: Station? = null
+        private set
+
+    fun playStation(st: Station) {
+        savePosition()
+        currentId = null
+        contextPlaylist = null
+        station = st
+        val item = MediaItem.Builder().setMediaId("radio:" + st.uuid).setUri(st.url)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(st.name)
+                .setArtist("Radio" + if (st.tags.isNotEmpty()) " · " + st.tags else "").build()).build()
+        player.setMediaItems(listOf(item), 0, 0L)
+        player.setPlaybackSpeed(1f)
+        player.prepare()
+        player.play()
+        errorRetries = 0
+        AppLog.i("radio '${st.name}' ${st.url}")
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
@@ -131,6 +171,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         player.setPlaybackSpeed(db.setting("speed").toFloatOrNull() ?: 1f)
         player.prepare()
         player.play()
+        station = null
         errorRetries = 0
         lastGoodPos = start
         remember()
@@ -187,7 +228,8 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
 
     private fun restoreLast() {
-        val id = db.setting("last_episode").toLongOrNull() ?: return
+        val id = db.setting("last_episode").toLongOrNull()?.takeIf { db.episode(it) != null }
+            ?: db.nextInPlaylist(Db.UP_NEXT, null) ?: return
         val ep = db.episode(id) ?: return
         currentId = id
         contextPlaylist = db.setting("last_context").toLongOrNull()
@@ -246,13 +288,21 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onPlaybackStateChanged(state: Int) {
         AppLog.i("state ${stateName(state)} #$currentId pos=${player.currentPosition / 1000}s")
+        if (state == Player.STATE_ENDED && station != null) {
+            AppLog.w("radio stream ended, reconnecting")
+            handler.postDelayed({ if (station != null) { player.prepare(); player.play() } }, 3000)
+            return
+        }
         if (state == Player.STATE_ENDED) {
             currentId?.let { finished(it) }
             AppLog.i("queue finished")
         }
     }
 
+    override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = WidgetUi.push(this)
+
     override fun onIsPlayingChanged(isPlaying: Boolean) {
+        WidgetUi.push(this)
         AppLog.i("isPlaying=$isPlaying pos=${player.currentPosition / 1000}s")
         if (!isPlaying) savePosition()
     }
@@ -267,6 +317,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             else -> "reason $reason"
         }
         AppLog.i("playWhenReady=$playWhenReady ($why)")
+        WidgetUi.push(this)
     }
 
     override fun onPlaybackSuppressionReasonChanged(reason: Int) {

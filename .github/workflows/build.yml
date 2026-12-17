@@ -43,7 +43,7 @@ jobs:
           "BUILD = ${{ github.run_number }}" | Out-File -Encoding ascii podlite/_build.py
           python -m pip install pyinstaller
           python -m PyInstaller --noconfirm --windowed --name PodLite run.py
-          Compress-Archive -Path dist/PodLite/* -DestinationPath ../PodLite-windows-${{ github.run_number }}.zip
+          Compress-Archive -Path dist/PodLite -DestinationPath ../PodLite-windows-${{ github.run_number }}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: PodLite-windows

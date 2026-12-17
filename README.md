@@ -1,8 +1,17 @@
 # PodLite
 
-A small, text-only podcast player for Android and Windows: no artwork, comments or social feed.
+A small, text-only podcast and internet-radio player for Android and Windows: no artwork, comments or social feed.
 
-**Features:** follow shows, search, Up Next and custom playlists, auto-play, resume where you left off, Top charts by genre (refreshed daily), Discover suggestions based on the genres you follow, and a one-tap bug report.
+![New episodes](docs/screenshots/01-new-episodes.png)
+
+| | |
+|---|---|
+| ![Show](docs/screenshots/02-show.png) | ![Up Next](docs/screenshots/03-up-next.png) |
+| ![Discover](docs/screenshots/04-discover.png) | ![Radio](docs/screenshots/05-radio.png) |
+
+*Windows app, default neon-green accent, with the visualizer on. The shows in the screenshots are made-up demo data.*
+
+**Features:** follow shows (tap **+**), search, Up Next and custom playlists, auto-play, resume where you left off, Top charts by genre (refreshed daily), Discover suggestions based on the genres you follow, **internet radio** with favorites, video podcasts with **picture-in-picture**, an optional **visualizer**, a custom **accent color** (neon green by default), **Night Owl mode** on Android (pure black, dim red, screen dimmed), a **home-screen widget**, **in-app updates**, and a one-tap bug report.
 
 ## Android
 Every push to `main` builds a signed APK on GitHub Actions and attaches it to a new **Release**. Install it on the phone; later builds install over it.
@@ -15,10 +24,12 @@ How it keeps playing all night:
 
 **Bug report:** tap ⋯ → *Save bug report…*. It bundles the last 5 session logs (heartbeat every minute, every pause, focus loss, error and retry), plus Android's own record of why the app last exited, and opens the share sheet.
 
+**Widget:** long-press the home screen → Widgets → PodLite. It has ↺ 15s back, ▶/❚❚, and ⏭ next. Play resumes your last episode where you left off, or starts Up Next. Tap the title to open the app.
+
 Usage: tap an episode to play it. Long-press for *Play next*, *Add to Up Next*, *Add to playlist*, *Mark played* and reordering.
 
 ## Windows
-Download `PodLite-windows-*.zip` from Releases, or run it from source with Python 3.10+: `cd pc && python run.py`.
+Download `PodLite-windows-*.zip` from Releases (it unzips to a `PodLite` folder), or run it from source with Python 3.10+: `cd pc && python run.py`.
 Audio playback needs **mpv**: either `winget install mpv`, or put `mpv.exe` next to `PodLite.exe`. The app keeps the PC from sleeping while audio plays.
 Use *File → Save bug report…* for the same kind of log bundle.
 

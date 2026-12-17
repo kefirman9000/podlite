@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .core import charts, directory, feeds, opml, updater
+from .core import charts, directory, feeds, opml, radio, updater
 from .core.db import DB, UP_NEXT_ID, default_data_dir
 from .core.diagnostics import VERSION, KeepAwake, make_bug_report, setup_logging
 from .core.playback import Playback
@@ -35,9 +35,233 @@ def fmt_date(ts):
     return d.strftime("%b %d") if d.year == datetime.now().year else d.strftime("%Y-%m-%d")
 
 
+def _hex(c):
+    c = c.lstrip("#")
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _mix(a, b, t):
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def ink_on(color):
+    """Black or white, whichever reads better on `color`."""
+    r, g, b = _hex(color)
+    return "#000000" if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else "#ffffff"
+
+
+def _png(w, h, pixels):
+    """Encode rows of RGB tuples as a PNG (stdlib only) and return base64 for tk.PhotoImage."""
+    import base64
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + bytes(v for px in row for v in px) for row in pixels)
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    return base64.b64encode(png)
+
+
+def render_aa(size, bg, layers, ss=4):
+    """Supersampled shape renderer. layers: [(color, inside(x, y) -> bool)] in unit coords 0..1."""
+    bgc = _hex(bg)
+    cols = [(_hex(c), f) for c, f in layers]
+    rows = []
+    n = ss * ss
+    for py in range(size):
+        row = []
+        for px in range(size):
+            col = bgc
+            for c, inside in cols:
+                hit = 0
+                for sy in range(ss):
+                    y = (py + (sy + 0.5) / ss) / size
+                    for sx in range(ss):
+                        if inside((px + (sx + 0.5) / ss) / size, y):
+                            hit += 1
+                if hit:
+                    col = _mix(col, c, hit / n)
+            row.append(col)
+        rows.append(row)
+    return tk.PhotoImage(data=_png(size, size, rows))
+
+
+def _circle(cx, cy, r):
+    return lambda x, y: (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+
+
+def _rrect(x0, y0, x1, y1, r):
+    def f(x, y):
+        if not (x0 <= x <= x1 and y0 <= y <= y1):
+            return False
+        cx = min(max(x, x0 + r), x1 - r)
+        cy = min(max(y, y0 + r), y1 - r)
+        return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+    return f
+
+
+def _tri(ax, ay, bx, by, cx, cy):
+    def f(x, y):
+        d1 = (x - bx) * (ay - by) - (ax - bx) * (y - by)
+        d2 = (x - cx) * (by - cy) - (bx - cx) * (y - cy)
+        d3 = (x - ax) * (cy - ay) - (cx - ax) * (y - ay)
+        neg = d1 < 0 or d2 < 0 or d3 < 0
+        pos = d1 > 0 or d2 > 0 or d3 > 0
+        return not (neg and pos)
+    return f
+
+
+class RoundButton(tk.Label):
+    """Antialiased circular play/pause button (pre-rendered images, so it stays crisp and cheap)."""
+
+    def __init__(self, parent, size, color, bg, command):
+        super().__init__(parent, bg=bg, bd=0, cursor="hand2")
+        self.size, self.bg_color, self.playing, self.hover = size, bg, False, False
+        self.bind("<Button-1>", lambda e: command())
+        self.bind("<Enter>", lambda e: self._hov(True))
+        self.bind("<Leave>", lambda e: self._hov(False))
+        self.recolor(color)
+
+    def recolor(self, color):
+        hov = "#%02x%02x%02x" % _mix(_hex(color), (255, 255, 255), 0.18)
+        ink = ink_on(color)
+        circle = _circle(0.5, 0.5, 0.48)
+        play = _tri(0.40, 0.30, 0.40, 0.70, 0.72, 0.50)
+        bars = lambda x, y: _rrect(0.35, 0.31, 0.45, 0.69, 0.03)(x, y) or _rrect(0.55, 0.31, 0.65, 0.69, 0.03)(x, y)
+        self.imgs = {(pl, hv): render_aa(self.size, self.bg_color, [(hov if hv else color, circle),
+                                                                    (ink, bars if pl else play)])
+                     for pl in (False, True) for hv in (False, True)}
+        self._draw()
+
+    def _hov(self, h):
+        self.hover = h
+        self._draw()
+
+    def set_playing(self, playing):
+        if playing != self.playing:
+            self.playing = playing
+            self._draw()
+
+    def _draw(self):
+        self.configure(image=self.imgs[(self.playing, self.hover)])
+
+
+class SlimBar(tk.Canvas):
+    """Thin progress/volume line with a knob that appears on hover."""
+
+    def __init__(self, parent, color, track, bg, width=200, maximum=1.0, on_drag=None, on_release=None):
+        super().__init__(parent, height=16, width=width, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        self.color, self.track, self.maximum, self.value = color, track, maximum, 0.0
+        self.knob = render_aa(14, bg, [("#ffffff", _circle(0.5, 0.5, 0.45))])
+        self.on_drag, self.on_release, self.hover, self.drag = on_drag, on_release, False, False
+        self.bind("<Configure>", lambda e: self._draw())
+        self.bind("<Enter>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def _set_hover(self, h):
+        self.hover = h
+        self._draw()
+
+    def _val_at(self, x):
+        w = max(1, self.winfo_width() - 12)
+        return max(0.0, min(1.0, (x - 6) / w)) * self.maximum
+
+    def _press(self, e):
+        self.drag = True
+        self._move(e)
+
+    def _move(self, e):
+        self.value = self._val_at(e.x)
+        self._draw()
+        if self.on_drag:
+            self.on_drag(self.value)
+
+    def _release(self, e):
+        self.drag = False
+        self.value = self._val_at(e.x)
+        self._draw()
+        if self.on_release:
+            self.on_release(self.value)
+
+    def set(self, v):
+        if not self.drag:
+            self.value = float(v)
+            self._draw()
+
+    def get(self):
+        return self.value
+
+    def _draw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), int(self.cget("height"))
+        y = h // 2
+        x0, x1 = 6, max(7, w - 6)
+        frac = 0 if not self.maximum else max(0.0, min(1.0, self.value / self.maximum))
+        xm = x0 + (x1 - x0) * frac
+        th = 4 if (self.hover or self.drag) else 3
+        self.create_line(x0, y, x1, y, fill=self.track, width=th, capstyle="round")
+        self.create_line(x0, y, xm, y, fill=self.color, width=th, capstyle="round")
+        if self.hover or self.drag:
+            self.create_image(xm, y, image=self.knob)
+
+
+class Visualizer(tk.Canvas):
+    """Tiny level-reactive bar visualizer. Animates only while audio is playing (else idles at ~2 checks/s)."""
+    BARS = 28
+
+    def __init__(self, parent, color, bg, get_level, is_playing, width=190, height=28):
+        super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, bd=0)
+        self.color, self.get_level, self.is_playing = color, get_level, is_playing
+        self.h = height
+        self.vals = [0.0] * self.BARS
+        bw = width / self.BARS
+        self.ids = [self.create_rectangle(i * bw + 1, height, (i + 1) * bw - 1, height, fill=color, width=0)
+                    for i in range(self.BARS)]
+        import random
+        self.rnd = random.Random(7)
+        self.phase = 0.0
+        self.job = None
+        self._tick()
+
+    def stop(self):
+        if self.job:
+            self.after_cancel(self.job)
+            self.job = None
+
+    def _tick(self):
+        import math
+        playing = self.is_playing()
+        lv = self.get_level() if playing else None
+        if lv:
+            l, r, peak = lv
+            self.phase += 0.35
+            for i in range(self.BARS):
+                x = i / (self.BARS - 1)
+                side = l * (1 - x) + r * x               # stereo balance across the bar row
+                wave = 0.55 + 0.45 * math.sin(self.phase + i * 0.7) * math.cos(self.phase * 0.37 + i * 0.23)
+                target = max(0.03, side * wave * (0.75 + 0.5 * self.rnd.random()) + (peak - side) * 0.3 * (x < 0.3))
+                v = self.vals[i]
+                self.vals[i] = target if target > v else v * 0.82 + target * 0.18   # fast attack, slow fall
+        else:
+            self.vals = [v * 0.8 for v in self.vals]
+        for i, v in enumerate(self.vals):
+            x0, _, x1, _ = self.coords(self.ids[i])
+            hgt = max(2, min(self.h, v * self.h))
+            self.coords(self.ids[i], x0, self.h - hgt, x1, self.h)
+            self.itemconfigure(self.ids[i], fill=self.color)
+        busy = playing or any(v > 0.02 for v in self.vals)
+        self.job = self.after(40 if busy else 500, self._tick)
+
+
 class NullPlayer:
     """Stands in when mpv is missing so browsing still works."""
     status = {}
+    level = None
 
     def __getattr__(self, name):
         return lambda *a, **k: None
@@ -67,9 +291,10 @@ class App:
         self.pb = Playback(self.db, self.player, self.log)
 
         root.title("PodLite")
-        root.geometry(self.db.get("geometry") or "1000x640")
-        root.minsize(700, 420)
+        root.geometry(self.db.get("geometry") or "1120x720")
+        root.minsize(900, 520)
         self._build()
+        self._dark_titlebar()
         self._bind_keys()
         self.start_player()
         self.reload_nav()
@@ -85,69 +310,119 @@ class App:
     # ================= UI construction =================
     def _build(self):
         self._theme()
+        B, P = self.BG, self.PANEL
 
-        menubar = tk.Menu(self.root)
-        m = tk.Menu(menubar, tearoff=False)
-        m.add_command(label="Refresh all feeds  (F5)", command=lambda: self.refresh_feeds(False))
-        m.add_command(label="Add feed by URL…", command=self.add_feed_url)
-        m.add_separator()
-        m.add_command(label="Import OPML…", command=self.import_opml)
-        m.add_command(label="Export OPML…", command=self.export_opml)
-        m.add_separator()
-        m.add_command(label="Save bug report…", command=self.bug_report)
-        m.add_command(label="Open log folder", command=self.open_logs)
-        m.add_separator()
-        m.add_command(label="Settings…", command=self.settings)
-        m.add_command(label="Quit", command=self.quit)
-        menubar.add_cascade(label="File", menu=m)
-        h = tk.Menu(menubar, tearoff=False)
-        h.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
-        h.add_command(label="Keyboard shortcuts", command=self.show_keys)
-        h.add_command(label="About", command=lambda: messagebox.showinfo(
-            "PodLite", f"PodLite {VERSION} (build {updater.BUILD})\nLightweight podcast player.\nData: {self.data_dir}"))
-        menubar.add_cascade(label="Help", menu=h)
-        self.root.config(menu=menubar)
-
-        top = ttk.Frame(self.root, padding=(10, 10, 10, 6))
+        # ----- top bar: search + status + ⋯ menu -----
+        top = ttk.Frame(self.root, padding=(14, 12, 14, 8))
         top.pack(fill="x")
+        ttk.Label(top, text="PodLite", style="Brand.TLabel", font=(self.f_norm[0], 14, "bold")).pack(side="left", padx=(2, 18))
+        sf = ttk.Frame(top, style="Field.TFrame", padding=(10, 0, 4, 0))
+        sf.pack(side="left", fill="x", expand=True)
+        ttk.Label(sf, text="⌕", style="FieldIcon.TLabel").pack(side="left")
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(top, textvariable=self.search_var)
-        self.search_entry.pack(side="left", fill="x", expand=True)
+        self.search_entry = ttk.Entry(sf, textvariable=self.search_var, style="Search.TEntry")
+        self.search_entry.pack(side="left", fill="x", expand=True, ipady=4)
         self.search_entry.bind("<Return>", lambda e: self.search_podcasts())
         self.search_entry.bind("<Control-Return>", lambda e: self.search_library())
-        ttk.Button(top, text="Find podcasts", command=self.search_podcasts).pack(side="left", padx=(4, 0))
-        ttk.Button(top, text="Search my episodes", command=self.search_library).pack(side="left", padx=(4, 0))
+        hint = ttk.Label(sf, text="Search podcasts, radio, or paste a feed URL",
+                         style="Hint.TLabel")
+        hint.place(x=30, rely=0.5, anchor="w")
+        hint.bind("<Button-1>", lambda e: self.search_entry.focus_set())
+        self.search_var.trace_add("write", lambda *a: hint.place_forget() if self.search_var.get()
+                                  else hint.place(x=30, rely=0.5, anchor="w"))
+        self.viz_holder = ttk.Frame(top)
+        self.viz_holder.pack(side="left", padx=(14, 0))
+        self.viz = None
+        if self.db.get("viz") == "1":
+            self.root.after(300, lambda: self.toggle_viz(force=True))
         self.status_var = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.status_var, width=28, anchor="e", style="Sub.TLabel").pack(side="left", padx=(8, 0))
+        ttk.Label(top, textvariable=self.status_var, width=26, anchor="e", style="Sub.TLabel").pack(side="left", padx=(12, 6))
+        ttk.Button(top, text="⋯", style="Icon.TButton", command=self._main_menu).pack(side="left")
 
-        pw = ttk.PanedWindow(self.root, orient="horizontal")
-        pw.pack(fill="both", expand=True, padx=6, pady=2)
+        # ----- player bar (packed before the body so it never gets squeezed) -----
+        bar = ttk.Frame(self.root, style="Bar.TFrame", padding=(16, 10, 16, 12))
+        bar.pack(side="bottom", fill="x")
+        bar.columnconfigure(0, weight=1, uniform="side")
+        bar.columnconfigure(1, weight=2)
+        bar.columnconfigure(2, weight=1, uniform="side")
 
-        navf = ttk.Frame(pw)
+        nowf = ttk.Frame(bar, style="Bar.TFrame")
+        nowf.grid(row=0, column=0, sticky="w")
+        self.now_title = tk.StringVar(value="Nothing playing")
+        self.now_sub = tk.StringVar(value="Pick an episode")
+        ttk.Label(nowf, textvariable=self.now_title, style="NowTitle.TLabel", width=30).pack(anchor="w")
+        ttk.Label(nowf, textvariable=self.now_sub, style="BarSub.TLabel", width=34).pack(anchor="w")
+
+        mid = ttk.Frame(bar, style="Bar.TFrame")
+        mid.grid(row=0, column=1, sticky="ew", padx=16)
+        ctl = ttk.Frame(mid, style="Bar.TFrame")
+        ctl.pack()
+        ttk.Button(ctl, text=f"↺ {self.db.get('skip_back')}", style="Ctl.TButton", command=self.pb_back).pack(side="left")
+        self.play_btn = RoundButton(ctl, 42, self.ACCENT, P, self.pb_toggle)
+        self.play_btn.pack(side="left", padx=14)
+        ttk.Button(ctl, text=f"{self.db.get('skip_forward')} ↻", style="Ctl.TButton", command=self.pb_fwd).pack(side="left")
+        ttk.Button(ctl, text="⏭", style="Ctl.TButton", command=self.pb_next).pack(side="left", padx=(10, 0))
+        prog = ttk.Frame(mid, style="Bar.TFrame")
+        prog.pack(fill="x", pady=(6, 0))
+        self.pos_var = tk.StringVar(value="0:00")
+        self.dur_var = tk.StringVar(value="0:00")
+        ttk.Label(prog, textvariable=self.pos_var, width=8, anchor="e", style="BarSub.TLabel").pack(side="left")
+        self.scale = SlimBar(prog, self.ACCENT, "#3a3a3a", P, on_drag=lambda v: setattr(self, "dragging", True),
+                             on_release=lambda v: self._seek_to(v))
+        self.scale.pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Label(prog, textvariable=self.dur_var, width=8, anchor="w", style="BarSub.TLabel").pack(side="left")
+
+        rt = ttk.Frame(bar, style="Bar.TFrame")
+        rt.grid(row=0, column=2, sticky="e")
+        self.speed_var = tk.StringVar(value=f"{float(self.db.get('speed')):.1f}×")
+        sp = ttk.Button(rt, textvariable=self.speed_var, style="Chip.TButton", command=self._speed_menu)
+        sp.pack(side="left", padx=(0, 6))
+        self.video_btn = ttk.Button(rt, style="Chip.TButton", command=self.toggle_video,
+                                    text="Video" if self.db.get("video") != "0" else "Audio only")
+        self.video_btn.pack(side="left", padx=(0, 6))
+        self.pip_on = False
+        self.pip_btn = ttk.Button(rt, text="PiP", style="Chip.TButton", command=self.toggle_pip)
+        self.pip_btn.pack(side="left", padx=(0, 12))
+        ttk.Label(rt, text="🔈", style="BarSub.TLabel").pack(side="left")
+        self.vol = SlimBar(rt, "#bdbdbd", "#3a3a3a", P, width=90, maximum=130,
+                           on_drag=lambda v: self.player.set_volume(v),
+                           on_release=lambda v: (self.player.set_volume(v), self.db.set("volume", int(v))))
+        self.vol.set(float(self.db.get("volume") or 100))
+        self.vol.pack(side="left", padx=(4, 0))
+
+        # ----- body: sidebar | list -----
+        body = ttk.Frame(self.root)
+        body.pack(fill="both", expand=True)
+        navf = ttk.Frame(body, style="Side.TFrame", padding=(8, 6, 0, 6), width=230)
+        navf.pack(side="left", fill="y")
+        navf.pack_propagate(False)
         self.nav = ttk.Treeview(navf, show="tree", selectmode="browse", style="Nav.Treeview")
-        self.nav.column("#0", width=230)
-        sb = ttk.Scrollbar(navf, command=self.nav.yview)
-        self.nav.configure(yscrollcommand=sb.set)
-        self.nav.pack(side="left", fill="both", expand=True)
-        sb.pack(side="left", fill="y")
+        self.nav.column("#0", width=220)
+        self.nav.pack(fill="both", expand=True)
         self.nav.tag_configure("hdr", foreground=self.SUB, font=self.f_small)
         self.nav.bind("<<TreeviewSelect>>", lambda e: self._nav_changed())
+        self.nav.bind("<<TreeviewClose>>", lambda e: self.root.after_idle(
+            lambda: [self.nav.item(k, open=True) for k in ("h:pl", "h:pod") if self.nav.exists(k)]))
         self.nav.bind("<Button-3>", self._nav_menu)
-        pw.add(navf, weight=1)
+        self.nav.bind("<MouseWheel>", lambda e: self.nav.yview_scroll(int(-e.delta / 120), "units"))
 
-        right = ttk.Frame(pw)
-        self.toolbar = ttk.Frame(right)
-        self.toolbar.pack(fill="x", pady=(0, 2))
+        right = ttk.Frame(body, padding=(22, 10, 14, 10))
+        right.pack(side="left", fill="both", expand=True)
+        head = ttk.Frame(right)
+        head.pack(fill="x", pady=(0, 8))
         self.title_var = tk.StringVar()
-        ttk.Label(right, textvariable=self.title_var, style="Title.TLabel", font=self.f_title).pack(anchor="w", pady=(2, 4))
+        ttk.Label(head, textvariable=self.title_var, style="Title.TLabel",
+                  font=(self.f_norm[0], 17, "bold")).pack(side="left")
+        self.toolbar = ttk.Frame(head)
+        self.toolbar.pack(side="right")
         lf = ttk.Frame(right)
         lf.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(lf, selectmode="extended")
-        sb2 = ttk.Scrollbar(lf, command=self.tree.yview)
+        self.tree = ttk.Treeview(lf, selectmode="extended", show="tree")
+        sb2 = ttk.Scrollbar(lf, command=self.tree.yview, style="Slim.Vertical.TScrollbar")
         self.tree.configure(yscrollcommand=sb2.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb2.pack(side="left", fill="y")
-        self.tree.tag_configure("played", foreground="#6a6a6a")
+        self.tree.tag_configure("played", foreground="#666666")
         self.tree.tag_configure("now", foreground=self.ACCENT, font=self.f_bold)
         self.tree.tag_configure("following", foreground=self.SUB)
         self.tree.bind("<Button-1>", self._tree_click)
@@ -155,60 +430,109 @@ class App:
         self.tree.bind("<Return>", lambda e: self.activate())
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
         self.tree.bind("<Button-3>", self._list_menu)
-        self.detail = tk.Text(right, height=7, wrap="word", relief="flat",
-                              background=self.PANEL, foreground=self.TEXT, insertbackground=self.TEXT,
-                              borderwidth=0, highlightthickness=0, font=self.f_norm, padx=12, pady=8)
-        self.detail.pack(fill="x", pady=(4, 0))
+        self.detail = tk.Text(right, height=6, wrap="word", relief="flat",
+                              background=P, foreground="#bdbdbd", insertbackground=self.TEXT,
+                              borderwidth=0, highlightthickness=0, font=self.f_norm, padx=14, pady=10)
+        self.detail.pack(fill="x", pady=(10, 0))
         self.detail.configure(state="disabled")
-        pw.add(right, weight=4)
 
-        # ----- player bar -----
-        bar = ttk.Frame(self.root, padding=(12, 8, 12, 10), style="Bar.TFrame")
-        bar.pack(side="bottom", fill="x", before=pw)
-        self.now_var = tk.StringVar(value="Nothing playing")
-        ttk.Label(bar, textvariable=self.now_var, anchor="w", style="Bar.TLabel", font=self.f_bold).pack(fill="x")
-        prog = ttk.Frame(bar, style="Bar.TFrame")
-        prog.pack(fill="x", pady=(4, 4))
-        self.pos_var = tk.StringVar(value="0:00")
-        ttk.Label(prog, textvariable=self.pos_var, width=8, anchor="w", style="BarSub.TLabel").pack(side="left")
-        self.scale = ttk.Scale(prog, from_=0, to=1, orient="horizontal")
-        self.scale.pack(side="left", fill="x", expand=True, padx=4)
-        self.scale.bind("<ButtonPress-1>", lambda e: setattr(self, "dragging", True))
-        self.scale.bind("<ButtonRelease-1>", self._seek_release)
-        self.dur_var = tk.StringVar(value="0:00")
-        ttk.Label(prog, textvariable=self.dur_var, width=8, anchor="e", style="BarSub.TLabel").pack(side="left")
-        row = ttk.Frame(bar, style="Bar.TFrame")
-        row.pack(fill="x")
-        mid = ttk.Frame(row, style="Bar.TFrame")
-        mid.pack(side="left", expand=True)
-        ttk.Button(mid, text=f"−{self.db.get('skip_back')}s", style="Bar.TButton", command=self.pb_back).pack(side="left")
-        self.play_btn = ttk.Button(mid, text="Play", width=8, style="Play.TButton", command=self.pb_toggle)
-        self.play_btn.pack(side="left", padx=8)
-        ttk.Button(mid, text=f"+{self.db.get('skip_forward')}s", style="Bar.TButton", command=self.pb_fwd).pack(side="left")
-        ttk.Button(mid, text="Next ›", style="Bar.TButton", command=self.pb_next).pack(side="left", padx=(8, 0))
-        right_c = ttk.Frame(row, style="Bar.TFrame")
-        right_c.pack(side="right")
-        self.video_btn = ttk.Button(right_c, style="Bar.TButton", command=self.toggle_video,
-                                    text="Video: on" if self.db.get("video") != "0" else "Video: off")
-        self.video_btn.pack(side="left")
-        self.pip_on = False
-        ttk.Button(right_c, text="PiP", style="Bar.TButton", command=self.toggle_pip).pack(side="left", padx=(0, 10))
-        ttk.Button(right_c, text="−", width=2, style="Bar.TButton", command=lambda: self.pb_speed(-0.1)).pack(side="left")
-        self.speed_var = tk.StringVar(value=f"{float(self.db.get('speed')):.1f}x")
-        ttk.Label(right_c, textvariable=self.speed_var, width=5, anchor="center", style="Bar.TLabel").pack(side="left")
-        ttk.Button(right_c, text="+", width=2, style="Bar.TButton", command=lambda: self.pb_speed(0.1)).pack(side="left")
-        ttk.Label(right_c, text="   Vol", style="BarSub.TLabel").pack(side="left")
-        self.vol = ttk.Scale(right_c, from_=0, to=130, orient="horizontal", length=90,
-                             command=lambda v: self.player.set_volume(float(v)))
-        self.vol.set(float(self.db.get("volume") or 100))
-        self.vol.bind("<ButtonRelease-1>", lambda e: self.db.set("volume", int(self.vol.get())))
-        self.vol.pack(side="left", padx=(4, 0))
+    def _main_menu(self):
+        m = tk.Menu(self.root, tearoff=False)
+        m.add_command(label="Refresh all feeds    F5", command=lambda: self.refresh_feeds(False))
+        m.add_command(label="Add feed by URL…", command=self.add_feed_url)
+        m.add_separator()
+        m.add_command(label="Import OPML…", command=self.import_opml)
+        m.add_command(label="Export OPML…", command=self.export_opml)
+        m.add_separator()
+        m.add_command(label="Settings…", command=self.settings)
+        m.add_cascade(label="Accent color", menu=self._accent_menu(m))
+        m.add_command(label=("✓ " if self.db.get("viz") == "1" else "") + "Visualizer", command=self.toggle_viz)
+        m.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
+        m.add_command(label="Save bug report…", command=self.bug_report)
+        m.add_command(label="Open log folder", command=self.open_logs)
+        m.add_command(label="Keyboard shortcuts", command=self.show_keys)
+        m.add_command(label="About", command=lambda: messagebox.showinfo(
+            "PodLite", f"PodLite {VERSION} (build {updater.BUILD})\nLightweight podcast player.\nData: {self.data_dir}"))
+        m.add_separator()
+        m.add_command(label="Quit", command=self.quit)
+        m.tk_popup(self.root.winfo_rootx() + self.root.winfo_width() - 220, self.root.winfo_rooty() + 48)
+
+    def set_accent(self, color):
+        if not color:
+            return
+        self.db.set("accent", color)
+        self._theme()
+        self.tree.tag_configure("now", foreground=self.ACCENT)
+        self.play_btn.recolor(self.ACCENT)
+        self.scale.color = self.ACCENT
+        self.scale._draw()
+        if self.viz:
+            self.viz.color = self.ACCENT
+        self.nav.tag_configure("hdr", foreground=self.SUB)
+
+    def _accent_menu(self, parent):
+        m = tk.Menu(parent, tearoff=False)
+        for name, c in self.ACCENTS:
+            m.add_command(label=("● " if c == self.ACCENT else "   ") + name, command=lambda c=c: self.set_accent(c))
+        m.add_separator()
+
+        def custom():
+            from tkinter import colorchooser
+            c = colorchooser.askcolor(color=self.ACCENT, title="Accent color")[1]
+            self.set_accent(c)
+        m.add_command(label="   Custom…", command=custom)
+        return m
+
+    def toggle_viz(self, force=False):
+        on = True if force else self.db.get("viz") != "1"
+        self.db.set("viz", "1" if on else "0")
+        if on and not self.viz:
+            self.viz = Visualizer(self.viz_holder, self.ACCENT, self.BG, lambda: self.player.level,
+                                  lambda: bool(self.pb.status) and not self.pb.status.get("idle")
+                                  and not self.pb.status.get("paused"))
+            self.viz.pack()
+        elif not on and self.viz:
+            self.viz.stop()
+            self.viz.destroy()
+            self.viz = None
+        self.player.set_viz(on)
+
+    def _speed_menu(self):
+        m = tk.Menu(self.root, tearoff=False)
+        for v in (0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5, 1.7, 2.0, 2.5, 3.0):
+            m.add_command(label=f"{v:.1f}×", command=lambda v=v: self.pb_speed(v - float(self.db.get("speed") or 1)))
+        m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+
+    def _seek_to(self, v):
+        self.dragging = False
+        self.player.seek_abs(float(v))
+
+    def _dark_titlebar(self):
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            self.root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            val = ctypes.c_int(1)
+            for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new / old builds)
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+                    break
+        except Exception:
+            pass
 
     # ---------- look ----------
     BG, PANEL, FIELD, TEXT, SUB, ACCENT, SEL, LINE = (
         "#121212", "#1b1b1b", "#232323", "#e6e6e6", "#8c8c8c", "#e8743b", "#3a2a22", "#262626")
 
+    ACCENTS = [("Neon green", "#39ff14"), ("Electric blue", "#2ea8ff"), ("Hot pink", "#ff2e88"),
+               ("Orange", "#ff7a2e"), ("Purple", "#a259ff"), ("Yellow", "#ffd60a"), ("Red", "#ff3b3b"),
+               ("Cyan", "#00e5d4"), ("White", "#f2f2f2")]
+
     def _theme(self):
+        self.ACCENT = self.db.get("accent") or "#39ff14"
+        self.SEL = "#%02x%02x%02x" % _mix(_hex(self.BG), _hex(self.ACCENT), 0.2)
+        self.ACCENT_HI = "#%02x%02x%02x" % _mix(_hex(self.ACCENT), (255, 255, 255), 0.35)
         family = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
         self.f_norm = (family, 10)
         self.f_bold = (family, 10, "bold")
@@ -218,7 +542,7 @@ class App:
         r.configure(background=self.BG)
         r.option_add("*Font", self.f_norm)
         for k, v in (("*Menu.background", self.PANEL), ("*Menu.foreground", self.TEXT),
-                     ("*Menu.activeBackground", self.ACCENT), ("*Menu.activeForeground", "#ffffff"),
+                     ("*Menu.activeBackground", self.ACCENT), ("*Menu.activeForeground", ink_on(self.ACCENT)),
                      ("*Menu.relief", "flat"), ("*TCombobox*Listbox.background", self.FIELD),
                      ("*TCombobox*Listbox.foreground", self.TEXT),
                      ("*TCombobox*Listbox.selectBackground", self.ACCENT)):
@@ -228,7 +552,7 @@ class App:
         B, P, F, T, S, A = self.BG, self.PANEL, self.FIELD, self.TEXT, self.SUB, self.ACCENT
         st.configure(".", background=B, foreground=T, fieldbackground=F, bordercolor=self.LINE,
                      lightcolor=B, darkcolor=B, troughcolor=F, focuscolor=A, font=self.f_norm,
-                     insertcolor=T, selectbackground=A, selectforeground="#ffffff")
+                     insertcolor=T, selectbackground=A, selectforeground=ink_on(A))
         st.configure("TFrame", background=B)
         st.configure("Bar.TFrame", background=P)
         st.configure("TLabel", background=B, foreground=T)
@@ -240,9 +564,9 @@ class App:
         st.map("TButton", background=[("pressed", A), ("active", "#2e2e2e")])
         st.configure("Bar.TButton", background=P, foreground=T, borderwidth=0, padding=(8, 4))
         st.map("Bar.TButton", background=[("pressed", A), ("active", "#2a2a2a")])
-        st.configure("Play.TButton", background=A, foreground="#ffffff", borderwidth=0, padding=(12, 4),
+        st.configure("Play.TButton", background=A, foreground=ink_on(A), borderwidth=0, padding=(12, 4),
                      font=self.f_bold)
-        st.map("Play.TButton", background=[("active", "#f08a55"), ("pressed", "#c95f2c")])
+        st.map("Play.TButton", background=[("active", self.ACCENT_HI), ("pressed", A)])
         st.configure("TEntry", fieldbackground=F, foreground=T, borderwidth=0, padding=6)
         st.configure("TCombobox", fieldbackground=F, background=F, foreground=T, arrowcolor=S, padding=4)
         st.map("TCombobox", fieldbackground=[("readonly", F)], foreground=[("readonly", T)])
@@ -261,6 +585,40 @@ class App:
                      sliderthickness=12, gripcount=0)
         st.configure("TPanedwindow", background=B)
         st.configure("TCheckbutton", background=B, foreground=T)
+        big = (self.f_norm[0], 18, "bold")
+        st.configure("Brand.TLabel", background=B, foreground=A, font=(self.f_norm[0], 14, "bold"))
+        st.configure("Title.TLabel", background=B, foreground=T, font=big)
+        st.configure("Field.TFrame", background=F)
+        st.configure("FieldIcon.TLabel", background=F, foreground=S, font=(self.f_norm[0], 12))
+        st.configure("Hint.TLabel", background=F, foreground="#6f6f6f")
+        st.configure("Search.TEntry", fieldbackground=F, background=F, borderwidth=0, padding=(6, 4))
+        st.map("Search.TEntry", fieldbackground=[("focus", F)], bordercolor=[("focus", F)],
+               lightcolor=[("focus", F)], darkcolor=[("focus", F)])
+        st.layout("Search.TEntry", [("Entry.padding", {"sticky": "nswe", "children": [
+            ("Entry.textarea", {"sticky": "nswe"})]})])
+        st.configure("Icon.TButton", width=0, background=B, foreground=S, font=(self.f_norm[0], 14), padding=(8, 0),
+                     borderwidth=0)
+        st.map("Icon.TButton", background=[("active", F)], foreground=[("active", T)])
+        st.configure("Link.TButton", width=0, background=B, foreground=A, padding=(6, 2), borderwidth=0)
+        st.map("Link.TButton", background=[("active", F)], foreground=[("active", self.ACCENT_HI)])
+        st.configure("NowTitle.TLabel", background=P, foreground=T, font=self.f_bold)
+        st.configure("Ctl.TButton", width=0, background=P, foreground="#cfcfcf", font=(self.f_norm[0], 11), padding=(6, 2),
+                     borderwidth=0)
+        st.map("Ctl.TButton", background=[("active", P)], foreground=[("active", "#ffffff"), ("pressed", A)])
+        st.configure("Chip.TButton", width=0, background=F, foreground="#cfcfcf", font=self.f_small, padding=(10, 3),
+                     borderwidth=0)
+        st.map("Chip.TButton", background=[("active", "#333333")], foreground=[("active", "#ffffff")])
+        st.configure("Side.TFrame", background=P)
+        st.configure("Nav.Treeview", background=P, fieldbackground=P, rowheight=32, indent=0,
+                     font=(self.f_norm[0], 10))
+        st.map("Nav.Treeview", background=[("selected", "#2b2b2b")], foreground=[("selected", A)])
+        st.layout("Nav.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.text", {"side": "left", "sticky": ""})]})])
+        st.configure("Nav.Treeview.Item", padding=(10, 0))
+        st.configure("Slim.Vertical.TScrollbar", background="#2e2e2e", troughcolor=B, borderwidth=0,
+                     arrowsize=0, width=8)
+        st.layout("Slim.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
         st.configure("TNotebook", background=B)
 
     def _bind_keys(self):
@@ -364,13 +722,13 @@ class App:
         self.pb.on_status(st)
         playing = not st.get("idle") and not st.get("paused")
         self.keepawake.set(playing and self.pb.current is not None)
-        self.play_btn.configure(text="Pause" if playing else "Play")
+        self.play_btn.set_playing(playing)
         if not self.dragging:
             dur = st.get("dur") or 0
-            self.scale.configure(to=max(1, dur))
+            self.scale.maximum = max(1, dur)
             self.scale.set(st.get("pos") or 0)
         self.pos_var.set(fmt_time(st.get("pos")))
-        self.dur_var.set(fmt_time(st.get("dur")))
+        self.dur_var.set("LIVE" if self.pb.radio and not self.pb.current else fmt_time(st.get("dur")))
         if st.get("buffering"):
             self.set_status("Buffering…")
 
@@ -412,7 +770,9 @@ class App:
 
     def _after_track_change(self):
         ep = self.pb.current
-        self.now_var.set(f"{ep['podcast_title']} — {ep['title']}" if ep else "Nothing playing")
+        if ep or not self.pb.radio:
+            self.now_title.set(ep["title"] if ep else "Nothing playing")
+            self.now_sub.set(ep["podcast_title"] if ep else "Pick an episode")
         self.refresh_view(keep_selection=True)
         self.reload_nav(keep=True)
 
@@ -450,7 +810,7 @@ class App:
     def toggle_video(self):
         on = self.db.get("video") == "0"
         self.db.set("video", "1" if on else "0")
-        self.video_btn.configure(text="Video: on" if on else "Video: off")
+        self.video_btn.configure(text="Video" if on else "Audio only")
         self.player.set_video(on)
 
     def toggle_pip(self):
@@ -462,11 +822,7 @@ class App:
 
     def pb_speed(self, d):
         s = self.pb.set_speed(float(self.db.get("speed") or 1) + d)
-        self.speed_var.set(f"{s:.1f}x")
-
-    def _seek_release(self, e):
-        self.dragging = False
-        self.player.seek_abs(float(self.scale.get()))
+        self.speed_var.set(f"{s:.1f}×")
 
     # ================= navigation =================
     def reload_nav(self, keep=False):
@@ -479,13 +835,14 @@ class App:
         self.nav.insert("", "end", "prog", text="In progress")
         self.nav.insert("", "end", "disc", text="Discover for you")
         self.nav.insert("", "end", "charts", text="Top charts")
-        self.nav.insert("", "end", "h:pl", text="Playlists", open=open_state.get("h:pl", True), tags=("hdr",))
+        self.nav.insert("", "end", "radio", text="Radio")
+        self.nav.insert("", "end", "h:pl", text="PLAYLISTS", open=open_state.get("h:pl", True), tags=("hdr",))
         for pl in self.db.playlists():
             if pl["id"] != UP_NEXT_ID:
                 self.nav.insert("h:pl", "end", f"pl:{pl['id']}", text=f"{pl['name']} ({pl['n']})")
         self.nav.insert("h:pl", "end", "newpl", text="+ New playlist")
         pods = self.db.podcasts()
-        self.nav.insert("", "end", "h:pod", text=f"Following ({len(pods)})", open=open_state.get("h:pod", True),
+        self.nav.insert("", "end", "h:pod", text=f"FOLLOWING · {len(pods)}", open=open_state.get("h:pod", True),
                         tags=("hdr",))
         for p in pods:
             label = p["title"] or p["feed_url"]
@@ -534,12 +891,12 @@ class App:
             spec(self.toolbar)
 
     def _btn(self, text, cmd):
-        return lambda parent: ttk.Button(parent, text=text, command=cmd).pack(side="left", padx=(0, 4))
+        return lambda parent: ttk.Button(parent, text=text, command=cmd, style="Link.TButton").pack(side="left", padx=(6, 0))
 
     def _set_columns(self, kind):
         if kind == "ep":
             cols = ("podcast", "date", "len", "state")
-            self.tree.configure(columns=cols, show="tree headings")
+            self.tree.configure(columns=cols, show="tree")
             self.tree.heading("#0", text="Episode")
             self.tree.column("#0", width=380, stretch=True)
             for c, t, w in (("podcast", "Podcast", 170), ("date", "Date", 80), ("len", "Length", 70),
@@ -548,7 +905,7 @@ class App:
                 self.tree.column(c, width=w, stretch=(c == "podcast"))
         else:
             cols = ("author", "genre", "info", "follow")
-            self.tree.configure(columns=cols, show="tree headings")
+            self.tree.configure(columns=cols, show="tree")
             self.tree.heading("#0", text="Podcast")
             self.tree.column("#0", width=320, stretch=True)
             for c, t, w in (("author", "By", 170), ("genre", "Genre", 110), ("info", "", 150), ("follow", "", 44)):
@@ -559,7 +916,9 @@ class App:
         v = self.view
         if not v:
             return
-        if v in ("disc", "charts", "search") and keep_selection:
+        if not keep_selection:
+            self._set_detail("")
+        if v in ("disc", "charts", "search", "radio") and keep_selection:
             return  # directory views don't change with playback
         sel = self.tree.selection() if keep_selection else ()
         y = self.tree.yview()[0] if keep_selection else 0
@@ -581,7 +940,7 @@ class App:
             self._toolbar(*tb)
             self._show_episodes(self.db.playlist_episodes(plid), show_podcast=True)
         elif v == "new":
-            self.title_var.set("New episodes (unplayed, newest first)")
+            self.title_var.set("New episodes")
             self._toolbar(self._btn("Refresh feeds", lambda: self.refresh_feeds(False)),
                           self._btn("Add to Up Next", lambda: self.add_to(UP_NEXT_ID)),
                           self._btn("Mark played", self.toggle_played))
@@ -611,6 +970,8 @@ class App:
             self.show_discover()
         elif v == "charts":
             self.show_charts()
+        elif v == "radio":
+            self.show_radio()
         if keep_selection:
             ok = [s for s in sel if self.tree.exists(s)]
             if ok:
@@ -667,6 +1028,9 @@ class App:
     def _tree_click(self, e):
         """Clicking the +/✓ cell follows or unfollows."""
         iid = self.tree.identify_row(e.y)
+        if iid and iid.startswith("r") and self.tree.identify_column(e.x) == "#4" and iid in self.rows:
+            self._toggle_fav(iid)
+            return "break"
         if not iid or not iid.startswith("d") or self.tree.identify_column(e.x) != "#4":
             return None
         r = self.rows.get(iid)
@@ -690,6 +1054,10 @@ class App:
         if not sel or sel[0] not in self.rows:
             return
         r = self.rows[sel[0]]
+        if sel[0].startswith("r"):
+            self._set_detail(f"{r['name']}\n{r['tags']}\n{r['country']} · {r['codec']} {r['bitrate'] or ''}k\n"
+                             f"{r['homepage']}\n\nDouble-click or Enter to play · click ☆ to favorite")
+            return
         if sel[0].startswith("e"):
             ln = fmt_time(r["duration"]) if r["duration"] else "?"
             self._set_detail(f"{r['title']}\n{r['podcast_title']} · {fmt_date(r['pub_ts'])} · {ln}\n\n"
@@ -703,6 +1071,10 @@ class App:
     def search_podcasts(self):
         term = self.search_var.get().strip()
         if not term:
+            return
+        if self.view == "radio":
+            self.radio_tag = None
+            self.show_radio(query=term)
             return
         if term.startswith("http://") or term.startswith("https://"):
             self.follow({"feed_url": term, "title": "", "author": "", "itunes_id": "", "genres": ""})
@@ -733,7 +1105,7 @@ class App:
         self.refresh_view()
 
     def show_discover(self, force=False):
-        self.title_var.set("Discover — top shows in the genres you follow")
+        self.title_var.set("Discover")
         self._toolbar(self._btn("Refresh suggestions", lambda: self.show_discover(force=True)))
         if self.suggest_cache is not None and not force:
             self._show_dir(self.suggest_cache, "why")
@@ -752,7 +1124,7 @@ class App:
         self.bg(lambda: directory.suggestions(rows, cc, exclude_feeds=feeds_f, exclude_ids=ids_f), done)
 
     def show_charts(self, force=False):
-        self.title_var.set("Top charts (refreshed daily)")
+        self.title_var.set("Top charts")
         names = [g[1] for g in charts.GENRES]
         cur = self.db.get("chart_genre") or "All podcasts"
         if cur not in names:
@@ -782,6 +1154,90 @@ class App:
                     self._show_dir(r, None)
                     self.set_status("Chart from " + datetime.fromtimestamp(t).strftime("%b %d %H:%M"))
             self.bg(lambda: self.charts.get(country, gid, force=True), done)
+
+    # ================= radio =================
+    radio_tag = "Popular"
+    radio_results = None
+
+    def show_radio(self, query=None):
+        self.title_var.set("Radio")
+        cur = self.radio_tag or "Popular"
+        self.radio_var = tk.StringVar(value=cur if query is None else "Search")
+
+        def combo(parent):
+            cb = ttk.Combobox(parent, textvariable=self.radio_var, values=radio.TAGS, state="readonly", width=14)
+            cb.pack(side="left", padx=(0, 6))
+            cb.bind("<<ComboboxSelected>>", lambda e: self._radio_pick(self.radio_var.get()))
+        self._toolbar(combo)
+        if query is None and cur == "Favorites":
+            self._show_stations(self.db.radio_favs())
+            self.set_status(f"{len(self.db.radio_favs())} favorite stations")
+            return
+        if query is None and self.radio_results is not None and self.radio_results[0] == cur:
+            self._show_stations(self.radio_results[1])
+            return
+        self._show_stations([])
+        self.set_status("Loading stations…")
+
+        def work():
+            if query:
+                return radio.search(query)
+            return radio.top() if cur == "Popular" else radio.by_tag(cur)
+
+        def done(res):
+            self.radio_results = (query or cur, res)
+            if self.view == "radio":
+                self._show_stations(res)
+                self.set_status(f"{len(res)} stations" + (f" for “{query}”" if query else ""))
+        self.bg(work, done)
+
+    def _radio_pick(self, tag):
+        self.radio_tag = tag
+        self.radio_results = None
+        self.show_radio()
+
+    def _show_stations(self, stations):
+        self._set_columns("dir")
+        self.tree.delete(*self.tree.get_children())
+        self.rows = {}
+        favs = self.db.radio_fav_ids()
+        playing = self.pb.radio["uuid"] if self.pb.radio and not self.pb.current else None
+        for i, st in enumerate(stations):
+            iid = f"r{i}"
+            q = " ".join(x for x in (st["codec"], f"{st['bitrate']}k" if st["bitrate"] else "") if x)
+            self.tree.insert("", "end", iid, text=("▶  " if st["uuid"] == playing else "") + st["name"],
+                             values=(st["tags"], st["country"], q, "★" if st["uuid"] in favs else "☆"),
+                             tags=("now",) if st["uuid"] == playing else ())
+            self.rows[iid] = st
+        if not stations:
+            self._set_detail("Pick a genre, or type in the search box and press Enter to find stations.")
+
+    def _toggle_fav(self, iid):
+        st = self.rows[iid]
+        if st["uuid"] in self.db.radio_fav_ids():
+            self.db.remove_radio_fav(st["uuid"])
+            self.tree.set(iid, "follow", "☆")
+            if self.radio_tag == "Favorites":
+                self.show_radio()
+        else:
+            self.db.add_radio_fav(st)
+            self.tree.set(iid, "follow", "★")
+            self.set_status(f"Saved {st['name']}")
+
+    def play_station(self, st):
+        if isinstance(self.player, NullPlayer):
+            messagebox.showwarning("No audio player", "mpv was not found. Set its path in Settings.")
+            return
+        self.pb.play_station(st)
+        radio.count_click(st["uuid"])
+        self.now_title.set(st["name"])
+        self.now_sub.set("Radio" + (f" · {st['tags']}" if st["tags"] else ""))
+        if self.view == "radio":
+            sel = self.tree.selection()
+            self._show_stations([self.rows[k] for k in sorted(self.rows, key=lambda k: int(k[1:]))])
+            if sel and self.tree.exists(sel[0]):
+                self.tree.selection_set(sel[0])
+        self.set_status("")
 
     def _chart_daily(self):
         """Keep every genre chart at most a day old, one request at a time in the background."""
@@ -928,7 +1384,9 @@ class App:
         sel = self.tree.selection()
         if not sel:
             return
-        if sel[0].startswith("d"):
+        if sel[0].startswith("r"):
+            self.play_station(self.rows[sel[0]])
+        elif sel[0].startswith("d"):
             self.follow_selected()
         else:
             eps = self._sel_episodes()
@@ -1026,6 +1484,16 @@ class App:
         if iid not in self.tree.selection():
             self.tree.selection_set(iid)
         m = tk.Menu(self.root, tearoff=False)
+        if iid.startswith("r"):
+            st = self.rows[iid]
+            m.add_command(label="Play", command=lambda: self.play_station(st))
+            fav = st["uuid"] in self.db.radio_fav_ids()
+            m.add_command(label="Remove from favorites" if fav else "Add to favorites",
+                          command=lambda: self._toggle_fav(iid))
+            if st["homepage"]:
+                m.add_command(label="Open station website", command=lambda: self._open(st["homepage"]))
+            m.tk_popup(e.x_root, e.y_root)
+            return
         if iid.startswith("d"):
             m.add_command(label="Follow", command=self.follow_selected)
         else:

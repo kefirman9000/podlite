@@ -51,11 +51,34 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     // ---------- colors ----------
-    private val bgC = Color.parseColor("#121212")
-    private val barC = Color.parseColor("#1C1C1C")
-    private val textC = Color.parseColor("#E6E6E6")
-    private val subC = Color.parseColor("#8C8C8C")
-    private val accent = Color.parseColor("#E8743B")
+    private var bgC = Color.parseColor("#121212")
+    private var barC = Color.parseColor("#1C1C1C")
+    private var textC = Color.parseColor("#E6E6E6")
+    private var subC = Color.parseColor("#8C8C8C")
+    private var divC = Color.parseColor("#262626")
+    private var accent = Color.parseColor("#39FF14")
+    private var nightOwl = false
+
+    private val ACCENTS = listOf("Neon green" to "#39FF14", "Electric blue" to "#2EA8FF", "Hot pink" to "#FF2E88",
+        "Orange" to "#FF7A2E", "Purple" to "#A259FF", "Yellow" to "#FFD60A", "Red" to "#FF3B3B",
+        "Cyan" to "#00E5D4", "White" to "#F2F2F2")
+
+    /** Normal dark theme, or Night Owl: pure black, dim red everything, screen dimmed. */
+    private fun loadPalette() {
+        nightOwl = db.setting("night_owl") == "1"
+        if (nightOwl) {
+            bgC = Color.BLACK; barC = Color.parseColor("#080303"); divC = Color.parseColor("#160606")
+            textC = Color.parseColor("#A33A3A"); subC = Color.parseColor("#5E2121"); accent = Color.parseColor("#C02A2A")
+        } else {
+            accent = try { Color.parseColor(db.setting("accent")) } catch (e: Exception) { Color.parseColor("#39FF14") }
+        }
+        window.statusBarColor = bgC
+        window.navigationBarColor = bgC
+        window.decorView.setBackgroundColor(bgC)
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (nightOwl) 0.02f else android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+    }
 
     private lateinit var db: Db
     private lateinit var charts: ChartCache
@@ -70,6 +93,7 @@ class MainActivity : Activity() {
     private lateinit var videoFrame: FrameLayout
     private lateinit var surface: SurfaceView
     private lateinit var pipBtn: Button
+    private lateinit var vizView: VizView
     private var hasVideo = false
     private var videoBig = false
     private lateinit var tabs: LinearLayout
@@ -84,7 +108,7 @@ class MainActivity : Activity() {
 
     private sealed class Screen {
         object UpNext : Screen(); object New : Screen(); object Shows : Screen(); object Playlists : Screen()
-        object Charts : Screen(); object Discover : Screen(); object Search : Screen()
+        object Charts : Screen(); object Discover : Screen(); object Search : Screen(); object Radio : Screen()
         data class Show(val id: Long) : Screen()
         data class PlaylistS(val id: Long) : Screen()
     }
@@ -135,7 +159,7 @@ class MainActivity : Activity() {
                 val act = r.rightTap
                 if (act != null) {
                     textSize = 22f
-                    setTextColor(if (r.right == "+") accent else subC)
+                    setTextColor(if (r.right == "+" || r.right == "★") accent else subC)
                     setPadding(dp(18), 0, dp(4), 0)
                     setOnClickListener { act() }
                 } else {
@@ -156,6 +180,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         db = Db.get(this)
         charts = ChartCache(this)
+        loadPalette()
         buildUi()
         show(Screen.New, push = false)
         connect()
@@ -212,12 +237,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
+        Viz.active = db.setting("viz") == "1"
         applyVideo()
     }
 
     override fun onStop() {
         super.onStop()
         started = false
+        if (!(Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode)) Viz.active = false
         applyVideo()
     }
 
@@ -299,7 +326,7 @@ class MainActivity : Activity() {
         pendingUpdate?.let { u ->
             if (packageManager.canRequestPackageInstalls()) { pendingUpdate = null; installUpdate(u) }
         }
-        if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search) render()
+        if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search && screen !is Screen.Radio) render()
     }
 
     @Deprecated("Deprecated in Java")
@@ -372,7 +399,7 @@ class MainActivity : Activity() {
 
         list = ListView(this).apply {
             adapter = this@MainActivity.adapter
-            divider = android.graphics.drawable.ColorDrawable(Color.parseColor("#262626"))
+            divider = android.graphics.drawable.ColorDrawable(divC)
             dividerHeight = 1
             setOnItemClickListener { _, _, p, _ -> rows.getOrNull(p)?.tap?.invoke() }
             setOnItemLongClickListener { _, _, p, _ -> rows.getOrNull(p)?.long?.let { it(); true } ?: false }
@@ -388,6 +415,9 @@ class MainActivity : Activity() {
             setOnClickListener { showNowPlayingNotes() }
         }
         bar.addView(nowText)
+        vizView = VizView(this, accent) { controller?.isPlaying == true }
+        bar.addView(vizView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)).apply { topMargin = dp(4) })
+        vizView.visibility = if (db.setting("viz") == "1") View.VISIBLE else View.GONE
         val seekRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         seek = SeekBar(this).apply {
             max = 1000
@@ -427,8 +457,8 @@ class MainActivity : Activity() {
     private fun buildTabs() {
         tabs.removeAllViews()
         val items = listOf("Up Next" to Screen.UpNext, "New" to Screen.New, "Shows" to Screen.Shows,
-            "Playlists" to Screen.Playlists, "Charts" to Screen.Charts, "Discover" to Screen.Discover,
-            "Search" to Screen.Search)
+            "Playlists" to Screen.Playlists, "Radio" to Screen.Radio, "Charts" to Screen.Charts,
+            "Discover" to Screen.Discover, "Search" to Screen.Search)
         for ((label, s) in items) {
             val active = screen::class == s::class ||
                 (screen is Screen.Show && s is Screen.Shows) || (screen is Screen.PlaylistS && s is Screen.Playlists)
@@ -437,6 +467,9 @@ class MainActivity : Activity() {
                 setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
             })
         }
+        tabs.addView(btn(if (nightOwl) "☾" else "☽") {
+            db.setSetting("night_owl", if (nightOwl) "0" else "1"); recreate()
+        }.apply { setTextColor(if (nightOwl) accent else subC) })
         tabs.addView(btn("⋯") { menu() }.apply { setTextColor(subC) })
     }
 
@@ -524,6 +557,7 @@ class MainActivity : Activity() {
             Screen.Charts -> renderCharts(force = false)
             Screen.Discover -> renderDiscover(force = false)
             Screen.Search -> renderSearch()
+            Screen.Radio -> renderRadio(null)
         }
     }
 
@@ -589,6 +623,69 @@ class MainActivity : Activity() {
                 val (r, _) = charts.get(cc, gid, force = true)
                 onUi { if (screen is Screen.Charts && chartGenre == gid) setRows(dirRows(r, false), keepScroll = false) }
             }
+        }
+    }
+
+    // ================= radio =================
+    private var radioTag = "Popular"
+    private var radioList: List<Station>? = null
+    private var radioKey = ""
+
+    private fun renderRadio(query: String?) {
+        header.removeAllViews()
+        val input = EditText(this).apply {
+            hint = "Find stations"; setTextColor(textC); setHintTextColor(subC); textSize = 15f; isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+        }
+        val go = {
+            val q = input.text.toString().trim()
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+            if (q.isNotEmpty()) renderRadio(q)
+        }
+        input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEARCH) { go(); true } else false }
+        header.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(btn(if (query != null) "Search" else radioTag) {
+            AlertDialog.Builder(this).setTitle("Stations").setItems(Radio.TAGS.toTypedArray()) { _, i ->
+                radioTag = Radio.TAGS[i]; renderRadio(null)
+            }.show()
+        }.apply { setTextColor(accent); textSize = 13f })
+        val key = query?.let { "q:$it" } ?: radioTag
+        if (query == null && radioTag == "Favorites") {
+            radioList = db.radioFavs(); radioKey = key
+            setRows(stationRows(radioList!!).ifEmpty { listOf(Row("No favorites yet — tap ☆ on a station", dim = true)) })
+            return
+        }
+        val cached = radioList
+        if (cached != null && radioKey == key) { setRows(stationRows(cached)); return }
+        setRows(listOf(Row("Loading stations…", dim = true)))
+        bg {
+            val res = when {
+                query != null -> Radio.search(query)
+                radioTag == "Popular" -> Radio.top()
+                else -> Radio.byTag(radioTag)
+            }
+            onUi {
+                radioList = res; radioKey = key
+                if (screen is Screen.Radio) setRows(stationRows(res).ifEmpty { listOf(Row("No stations found", dim = true)) },
+                    keepScroll = false)
+            }
+        }
+    }
+
+    private fun stationRows(list: List<Station>): List<Row> {
+        val favs = db.radioFavIds()
+        val playing = PlaybackService.instance?.station?.uuid
+        return list.map { st ->
+            val sub = listOf(st.tags, st.country, listOf(st.codec, if (st.bitrate > 0) "${st.bitrate}k" else "")
+                .filter { it.isNotEmpty() }.joinToString(" ")).filter { it.isNotEmpty() }.joinToString(" · ")
+            Row(st.name, sub, if (st.uuid in favs) "★" else "☆", bold = st.uuid == playing,
+                tap = { withService { s -> s.playStation(st); Radio.click(st.uuid); rerenderDir() } },
+                long = { withService { s -> s.playStation(st); rerenderDir() } },
+                rightTap = {
+                    if (st.uuid in favs) db.removeRadioFav(st.uuid) else { db.addRadioFav(st); toast("Saved ${st.name}") }
+                    if (radioTag == "Favorites" && radioKey == "Favorites") radioList = db.radioFavs()
+                    rerenderDir()
+                })
         }
     }
 
@@ -796,6 +893,7 @@ class MainActivity : Activity() {
             Screen.Charts -> charts.cached(db.setting("country"), chartGenre)?.let { setRows(dirRows(it.first, false)) }
             Screen.Discover -> discoverCache?.let { setRows(dirRows(it, true)) }
             Screen.Search -> searchResults?.let { setRows(dirRows(it, false)) } ?: render()
+            Screen.Radio -> radioList?.let { setRows(stationRows(it)) }
             else -> render()
         }
     }
@@ -831,6 +929,14 @@ class MainActivity : Activity() {
             "Store country: ${db.setting("country")}" to { askText("Country code (us, gb, ca…)", db.setting("country")) {
                 db.setSetting("country", it.lowercase().take(2)); discoverCache = null } },
             "Background playback: ${if (battOk) "unrestricted ✓" else "RESTRICTED — tap to fix"}" to { askBattery(force = true) },
+            "Night Owl mode: ${if (nightOwl) "ON" else "OFF"}" to { db.setSetting("night_owl", if (nightOwl) "0" else "1"); recreate() },
+            "Accent color…" to { pickAccent() },
+            "Visualizer: ${if (db.setting("viz") == "1") "ON" else "OFF"}" to {
+                val on = db.setting("viz") != "1"
+                db.setSetting("viz", if (on) "1" else "0")
+                Viz.active = on
+                vizView.visibility = if (on) View.VISIBLE else View.GONE
+            },
             "Video: ${if (db.setting("video") != "0") "ON" else "OFF (audio only)"}" to {
                 db.setSetting("video", if (db.setting("video") != "0") "0" else "1"); applyVideo()
             },
@@ -840,6 +946,23 @@ class MainActivity : Activity() {
             "Check for updates (build ${Updater.currentBuild(this)})" to { checkUpdate(manual = true) },
             "Save bug report…" to { bugReport() },
         ))
+    }
+
+    private fun pickAccent() {
+        val names = ACCENTS.map { it.first } + "Custom (hex)…"
+        AlertDialog.Builder(this).setTitle("Accent color").setItems(names.toTypedArray()) { _, i ->
+            if (i < ACCENTS.size) setAccent(ACCENTS[i].second)
+            else askText("Hex color", db.setting("accent"), "#39FF14") { setAccent(it) }
+        }.show()
+    }
+
+    private fun setAccent(hex: String) {
+        val h = if (hex.startsWith("#")) hex else "#$hex"
+        try { Color.parseColor(h) } catch (e: Exception) { toast("Not a color"); return }
+        db.setSetting("accent", h.uppercase())
+        if (nightOwl) toast("Applies when Night Owl mode is off")
+        WidgetUi.push(this)
+        recreate()
     }
 
     private fun askBattery(force: Boolean) {
@@ -934,7 +1057,7 @@ class MainActivity : Activity() {
                 val id = PlaybackService.instance?.currentId
                 if (id != lastShownId) {
                     lastShownId = id
-                    if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search) render()
+                    if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search && screen !is Screen.Radio) render()
                 }
             }
             ui.postDelayed(this, 500)
@@ -963,7 +1086,7 @@ class MainActivity : Activity() {
                 }
                 onUi {
                     refreshing = (refreshing - 1).coerceAtLeast(0)
-                    if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search) render()
+                    if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search && screen !is Screen.Radio) render()
                 }
             }
         }

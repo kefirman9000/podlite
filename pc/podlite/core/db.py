@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS playlist_items (
     pos REAL NOT NULL,
     PRIMARY KEY (playlist_id, episode_id)
 );
+CREATE TABLE IF NOT EXISTS radio_favs (
+    uuid TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '', codec TEXT NOT NULL DEFAULT '', bitrate INTEGER NOT NULL DEFAULT 0,
+    homepage TEXT NOT NULL DEFAULT '', added REAL NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -270,6 +275,24 @@ class DB:
             i = ids.index(after_eid)
             return ids[i + 1] if i + 1 < len(ids) else None
         return ids[0]
+
+    # ---------- radio ----------
+    def radio_favs(self):
+        return [dict(r) for r in self.c.execute("SELECT * FROM radio_favs ORDER BY lower(name)")]
+
+    def radio_fav_ids(self):
+        return {r[0] for r in self.c.execute("SELECT uuid FROM radio_favs")}
+
+    def add_radio_fav(self, st):
+        self.c.execute("""INSERT OR REPLACE INTO radio_favs(uuid,name,url,tags,country,codec,bitrate,homepage,added)
+                          VALUES(?,?,?,?,?,?,?,?,?)""", (st["uuid"], st["name"], st["url"], st.get("tags", ""),
+                       st.get("country", ""), st.get("codec", ""), st.get("bitrate", 0), st.get("homepage", ""),
+                       time.time()))
+        self.c.commit()
+
+    def remove_radio_fav(self, uuid):
+        self.c.execute("DELETE FROM radio_favs WHERE uuid=?", (uuid,))
+        self.c.commit()
 
     def close(self):
         try:

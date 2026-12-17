@@ -2,7 +2,7 @@
 <resources>
     <style name="PodTheme" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorPrimary">#1A1A1A</item>
-        <item name="android:colorAccent">#E8743B</item>
+        <item name="android:colorAccent">#39FF14</item>
         <item name="android:windowBackground">#121212</item>
         <item name="android:statusBarColor">#121212</item>
         <item name="android:navigationBarColor">#121212</item>

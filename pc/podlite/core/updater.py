@@ -45,9 +45,10 @@ def download_and_stage(upd):
     out = os.path.join(tmp, "new")
     with zipfile.ZipFile(zpath) as z:
         z.extractall(out)
-    if not os.path.isfile(os.path.join(out, "PodLite.exe")):
-        raise RuntimeError("update package is missing PodLite.exe")
-    return out
+    for cand in (os.path.join(out, "PodLite"), out):   # zip has a PodLite/ folder (older builds didn't)
+        if os.path.isfile(os.path.join(cand, "PodLite.exe")):
+            return cand
+    raise RuntimeError("update package is missing PodLite.exe")
 
 
 def launch_swap_and_restart(staged):

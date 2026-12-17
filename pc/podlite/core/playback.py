@@ -22,6 +22,7 @@ class Playback:
         self.last_pos = 0.0
         self._last_beat = 0.0
         self.current = None        # episode row
+        self.radio = None          # station dict when playing internet radio
         self.context = None        # playlist id that auto-play advances through (None -> Up Next)
         self.status = {}
         self._last_saved = 0.0
@@ -32,6 +33,7 @@ class Playback:
         ep = self.db.episode(eid)
         if not ep:
             return None
+        self.radio = None
         self.current = ep
         self.context = context_playlist
         start = ep["position"] if not ep["played"] and ep["position"] > 5 else 0
@@ -46,6 +48,16 @@ class Playback:
                   ep["podcast_title"], start, context_playlist, ep["audio_url"])
         return ep
 
+    def play_station(self, st):
+        """Internet radio: a live stream, no position, no auto-play."""
+        self.save_position()
+        self.current = None
+        self.context = None
+        self.radio = st
+        self.retries = 0
+        self.player.load(st["url"], speed=1.0, video=False)
+        self._log("radio '%s' %s", st["name"], st["url"])
+
     def video_on(self):
         return self.db.get("video") != "0"
 
@@ -56,6 +68,14 @@ class Playback:
     def resume_after_failure(self):
         """After a stream error or player restart: reload the current episode at the last good spot.
         Returns seconds the caller should wait before calling again, or None to give up."""
+        if self.radio and not self.current:
+            if self.retries >= self.MAX_RETRIES:
+                return None
+            self.retries += 1
+            if self.log:
+                self.log.warning("radio retry %d", self.retries)
+            self.player.load(self.radio["url"], speed=1.0, video=False)
+            return min(60, 5 * 2 ** (self.retries - 1))
         if not self.current:
             return None
         if self.retries >= self.MAX_RETRIES:
@@ -71,6 +91,12 @@ class Playback:
         return min(60, 5 * 2 ** (self.retries - 1))
 
     def toggle(self):
+        if self.radio and not self.current:
+            if self.status.get("idle", True):
+                self.play_station(self.radio)
+            else:
+                self.player.toggle_pause()
+            return
         if self.current:
             if self.status.get("idle", True):
                 self.play(self.current["id"], self.context)
@@ -135,6 +161,10 @@ class Playback:
             self._last_saved = pos
 
     def on_finished(self):
+        if self.radio and not self.current:
+            if self.log:
+                self.log.warning("radio stream ended, reconnecting")
+            return "RETRY"
         if not self.current:
             return None
         dur = self.status.get("dur") or self.current["duration"] or 0

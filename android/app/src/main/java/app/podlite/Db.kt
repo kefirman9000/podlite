@@ -21,7 +21,7 @@ data class Episode(
 data class Playlist(val id: Long, val name: String, val builtin: Boolean, val count: Int)
 
 /** SQLite store. Thread-safe (SQLiteDatabase serializes access). */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "podlite.db", null, 1) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "podlite.db", null, 2) {
 
     companion object {
         const val UP_NEXT = 1L
@@ -30,7 +30,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "podlite.db",
 
         val DEFAULTS = mapOf(
             "country" to "us", "autoplay" to "1", "remove_played" to "1", "skip_back" to "15",
-            "skip_forward" to "30", "speed" to "1.0", "max_eps" to "300",
+            "skip_forward" to "30", "speed" to "1.0", "max_eps" to "300", "accent" to "#39FF14",
         )
     }
 
@@ -57,9 +57,38 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "podlite.db",
             PRIMARY KEY (playlist_id, episode_id))""")
         db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execSQL("INSERT INTO playlists(id, name, builtin) VALUES (1, 'Up Next', 1)")
+        createRadio(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    private fun createRadio(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS radio_favs (uuid TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
+            tags TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', codec TEXT NOT NULL DEFAULT '',
+            bitrate INTEGER NOT NULL DEFAULT 0)""")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createRadio(db)
+    }
+
+    // ---------- radio ----------
+    fun radioFavs(): List<Station> = r.rawQuery(
+        "SELECT uuid, name, url, tags, country, codec, bitrate FROM radio_favs ORDER BY lower(name)", null).use { c ->
+        buildList { while (c.moveToNext()) add(Station(c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+            c.getString(4), c.getString(5), c.getInt(6))) }
+    }
+
+    fun radioFavIds(): Set<String> = r.rawQuery("SELECT uuid FROM radio_favs", null).use { c ->
+        buildSet { while (c.moveToNext()) add(c.getString(0)) }
+    }
+
+    fun addRadioFav(s: Station) {
+        w.insertWithOnConflict("radio_favs", null, ContentValues().apply {
+            put("uuid", s.uuid); put("name", s.name); put("url", s.url); put("tags", s.tags)
+            put("country", s.country); put("codec", s.codec); put("bitrate", s.bitrate)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun removeRadioFav(uuid: String) { w.delete("radio_favs", "uuid=?", arrayOf(uuid)) }
 
     private val r get() = readableDatabase
     private val w get() = writableDatabase
