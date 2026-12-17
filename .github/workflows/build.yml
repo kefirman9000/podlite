@@ -63,6 +63,17 @@ jobs:
           Copy-Item mpv-extract/mpv.exe dist/PodLite/
           Get-ChildItem mpv-extract -Filter *.dll | Copy-Item -Destination dist/PodLite/
           if (-not (Test-Path dist/PodLite/mpv.exe)) { throw "mpv.exe missing" }
+      - name: Test embedded video (screenshots)
+        working-directory: pc
+        continue-on-error: true
+        run: |
+          python -m pip install pillow
+          python tests/test_video_windows.py ../video-test dist/PodLite/mpv.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: video-test
+          path: video-test
       - name: Zip
         working-directory: pc
         run: |
