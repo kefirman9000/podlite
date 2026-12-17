@@ -9,9 +9,13 @@ A small, text-only podcast and internet-radio player for Android and Windows: no
 | ![Show](docs/screenshots/02-show.png) | ![Up Next](docs/screenshots/03-up-next.png) |
 | ![Discover](docs/screenshots/04-discover.png) | ![Radio](docs/screenshots/05-radio.png) |
 
+**Night Owl mode** (⋯ → Night Owl mode, or Ctrl+L on Windows; ☽ in the Android tab bar):
+
+![Night Owl mode](docs/screenshots/06-night-owl.png)
+
 *Windows app, default neon-green accent, with the visualizer on. The shows in the screenshots are made-up demo data.*
 
-**Features:** follow shows (tap **+**), search, Up Next and custom playlists, auto-play, resume where you left off, Top charts by genre (refreshed daily), Discover suggestions based on the genres you follow, **internet radio** with favorites, video podcasts with **picture-in-picture**, an optional **visualizer**, a custom **accent color** (neon green by default), **Night Owl mode** on Android (pure black, dim red, screen dimmed), a **home-screen widget**, **in-app updates**, and a one-tap bug report.
+**Features:** follow shows (tap **+**), search, Up Next and custom playlists, auto-play, resume where you left off, Top charts by genre (refreshed daily), Discover suggestions based on the genres you follow, **internet radio** with favorites, video podcasts with **picture-in-picture**, an optional **visualizer**, a custom **accent color** (neon green by default), **Night Owl mode** (pure black and dim red; on Android it also dims the screen), a **home-screen widget**, **in-app updates**, and a one-tap bug report.
 
 ## Android
 Every push to `main` builds a signed APK on GitHub Actions and attaches it to a new **Release**. Install it on the phone; later builds install over it.

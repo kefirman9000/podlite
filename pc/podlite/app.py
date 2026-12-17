@@ -116,9 +116,9 @@ def _tri(ax, ay, bx, by, cx, cy):
 class RoundButton(tk.Label):
     """Antialiased circular play/pause button (pre-rendered images, so it stays crisp and cheap)."""
 
-    def __init__(self, parent, size, color, bg, command):
+    def __init__(self, parent, size, color, bg, command, ink=None):
         super().__init__(parent, bg=bg, bd=0, cursor="hand2")
-        self.size, self.bg_color, self.playing, self.hover = size, bg, False, False
+        self.size, self.bg_color, self.playing, self.hover, self.ink = size, bg, False, False, ink
         self.bind("<Button-1>", lambda e: command())
         self.bind("<Enter>", lambda e: self._hov(True))
         self.bind("<Leave>", lambda e: self._hov(False))
@@ -126,7 +126,7 @@ class RoundButton(tk.Label):
 
     def recolor(self, color):
         hov = "#%02x%02x%02x" % _mix(_hex(color), (255, 255, 255), 0.18)
-        ink = ink_on(color)
+        ink = self.ink or ink_on(color)
         circle = _circle(0.5, 0.5, 0.48)
         play = _tri(0.40, 0.30, 0.40, 0.70, 0.72, 0.50)
         bars = lambda x, y: _rrect(0.35, 0.31, 0.45, 0.69, 0.03)(x, y) or _rrect(0.55, 0.31, 0.65, 0.69, 0.03)(x, y)
@@ -151,10 +151,11 @@ class RoundButton(tk.Label):
 class SlimBar(tk.Canvas):
     """Thin progress/volume line with a knob that appears on hover."""
 
-    def __init__(self, parent, color, track, bg, width=200, maximum=1.0, on_drag=None, on_release=None):
+    def __init__(self, parent, color, track, bg, width=200, maximum=1.0, on_drag=None, on_release=None,
+                 knob="#ffffff"):
         super().__init__(parent, height=16, width=width, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
         self.color, self.track, self.maximum, self.value = color, track, maximum, 0.0
-        self.knob = render_aa(14, bg, [("#ffffff", _circle(0.5, 0.5, 0.45))])
+        self.knob = render_aa(14, bg, [(knob, _circle(0.5, 0.5, 0.45))])
         self.on_drag, self.on_release, self.hover, self.drag = on_drag, on_release, False, False
         self.bind("<Configure>", lambda e: self._draw())
         self.bind("<Enter>", lambda e: self._set_hover(True))
@@ -358,7 +359,8 @@ class App:
         ctl = ttk.Frame(mid, style="Bar.TFrame")
         ctl.pack()
         ttk.Button(ctl, text=f"↺ {self.db.get('skip_back')}", style="Ctl.TButton", command=self.pb_back).pack(side="left")
-        self.play_btn = RoundButton(ctl, 42, self.ACCENT, P, self.pb_toggle)
+        self.play_btn = RoundButton(ctl, 42, self.ACCENT, P, self.pb_toggle,
+                                    ink="#000000" if self.db.get("night_owl") == "1" else None)
         self.play_btn.pack(side="left", padx=14)
         ttk.Button(ctl, text=f"{self.db.get('skip_forward')} ↻", style="Ctl.TButton", command=self.pb_fwd).pack(side="left")
         ttk.Button(ctl, text="⏭", style="Ctl.TButton", command=self.pb_next).pack(side="left", padx=(10, 0))
@@ -367,7 +369,7 @@ class App:
         self.pos_var = tk.StringVar(value="0:00")
         self.dur_var = tk.StringVar(value="0:00")
         ttk.Label(prog, textvariable=self.pos_var, width=8, anchor="e", style="BarSub.TLabel").pack(side="left")
-        self.scale = SlimBar(prog, self.ACCENT, "#3a3a3a", P, on_drag=lambda v: setattr(self, "dragging", True),
+        self.scale = SlimBar(prog, self.ACCENT, self.TRACK, P, knob=self.SOFT, on_drag=lambda v: setattr(self, "dragging", True),
                              on_release=lambda v: self._seek_to(v))
         self.scale.pack(side="left", fill="x", expand=True, padx=8)
         ttk.Label(prog, textvariable=self.dur_var, width=8, anchor="w", style="BarSub.TLabel").pack(side="left")
@@ -384,7 +386,7 @@ class App:
         self.pip_btn = ttk.Button(rt, text="PiP", style="Chip.TButton", command=self.toggle_pip)
         self.pip_btn.pack(side="left", padx=(0, 12))
         ttk.Label(rt, text="🔈", style="BarSub.TLabel").pack(side="left")
-        self.vol = SlimBar(rt, "#bdbdbd", "#3a3a3a", P, width=90, maximum=130,
+        self.vol = SlimBar(rt, self.SOFT, self.TRACK, P, knob=self.SOFT, width=90, maximum=130,
                            on_drag=lambda v: self.player.set_volume(v),
                            on_release=lambda v: (self.player.set_volume(v), self.db.set("volume", int(v))))
         self.vol.set(float(self.db.get("volume") or 100))
@@ -422,7 +424,7 @@ class App:
         self.tree.configure(yscrollcommand=sb2.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb2.pack(side="left", fill="y")
-        self.tree.tag_configure("played", foreground="#666666")
+        self.tree.tag_configure("played", foreground=self.SUB)
         self.tree.tag_configure("now", foreground=self.ACCENT, font=self.f_bold)
         self.tree.tag_configure("following", foreground=self.SUB)
         self.tree.bind("<Button-1>", self._tree_click)
@@ -431,7 +433,7 @@ class App:
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
         self.tree.bind("<Button-3>", self._list_menu)
         self.detail = tk.Text(right, height=6, wrap="word", relief="flat",
-                              background=P, foreground="#bdbdbd", insertbackground=self.TEXT,
+                              background=P, foreground=self.SOFT, insertbackground=self.TEXT,
                               borderwidth=0, highlightthickness=0, font=self.f_norm, padx=14, pady=10)
         self.detail.pack(fill="x", pady=(10, 0))
         self.detail.configure(state="disabled")
@@ -446,6 +448,8 @@ class App:
         m.add_separator()
         m.add_command(label="Settings…", command=self.settings)
         m.add_cascade(label="Accent color", menu=self._accent_menu(m))
+        m.add_command(label=("✓ " if self.db.get("night_owl") == "1" else "") + "Night Owl mode    Ctrl+L",
+                      command=self.toggle_night)
         m.add_command(label=("✓ " if self.db.get("viz") == "1" else "") + "Visualizer", command=self.toggle_viz)
         m.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
         m.add_command(label="Save bug report…", command=self.bug_report)
@@ -457,8 +461,33 @@ class App:
         m.add_command(label="Quit", command=self.quit)
         m.tk_popup(self.root.winfo_rootx() + self.root.winfo_width() - 220, self.root.winfo_rooty() + 48)
 
+    def toggle_night(self):
+        """Night Owl: pure black, dim red. Rebuilds the window in place; playback keeps going."""
+        self.db.set("night_owl", "0" if self.db.get("night_owl") == "1" else "1")
+        view = self.view
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.viz = None
+        self._build()
+        self._dark_titlebar()
+        self._bind_keys()
+        self.reload_nav()
+        self.view = view
+        if view and self.nav.exists(view):
+            self.select_nav(view)
+        elif view:
+            self.refresh_view()
+        self._after_track_change()
+        if self.pb.radio and not self.pb.current:
+            self.now_title.set(self.pb.radio["name"])
+            self.now_sub.set("Radio")
+
     def set_accent(self, color):
         if not color:
+            return
+        if self.db.get("night_owl") == "1":
+            self.db.set("accent", color)
+            self.set_status("Accent applies when Night Owl mode is off")
             return
         self.db.set("accent", color)
         self._theme()
@@ -529,9 +558,23 @@ class App:
                ("Orange", "#ff7a2e"), ("Purple", "#a259ff"), ("Yellow", "#ffd60a"), ("Red", "#ff3b3b"),
                ("Cyan", "#00e5d4"), ("White", "#f2f2f2")]
 
+    NIGHT = dict(BG="#000000", PANEL="#070303", FIELD="#120606", TEXT="#a33a3a", SUB="#5e2121",
+                 LINE="#160606", ACCENT="#c02a2a")
+
     def _theme(self):
-        self.ACCENT = self.db.get("accent") or "#39ff14"
+        night = self.db.get("night_owl") == "1"
+        for k, v in self.NIGHT.items():
+            if night:
+                setattr(self, k, v)
+            elif k in self.__dict__:
+                delattr(self, k)           # back to the class defaults
+        if not night:
+            self.ACCENT = self.db.get("accent") or "#39ff14"
         self.SEL = "#%02x%02x%02x" % _mix(_hex(self.BG), _hex(self.ACCENT), 0.2)
+        self.SOFT = self.TEXT if night else "#cfcfcf"      # control glyphs, chips
+        self.TRACK = "#1e0909" if night else "#3a3a3a"     # slider tracks
+        self.HINT = self.SUB if night else "#6f6f6f"
+        self.HOVER = "#1a0808" if night else "#2e2e2e"
         self.ACCENT_HI = "#%02x%02x%02x" % _mix(_hex(self.ACCENT), (255, 255, 255), 0.35)
         family = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
         self.f_norm = (family, 10)
@@ -561,9 +604,9 @@ class App:
         st.configure("Bar.TLabel", background=P, foreground=T)
         st.configure("BarSub.TLabel", background=P, foreground=S, font=self.f_small)
         st.configure("TButton", background=F, foreground=T, borderwidth=0, padding=(10, 5), relief="flat")
-        st.map("TButton", background=[("pressed", A), ("active", "#2e2e2e")])
+        st.map("TButton", background=[("pressed", A), ("active", self.HOVER)])
         st.configure("Bar.TButton", background=P, foreground=T, borderwidth=0, padding=(8, 4))
-        st.map("Bar.TButton", background=[("pressed", A), ("active", "#2a2a2a")])
+        st.map("Bar.TButton", background=[("pressed", A), ("active", self.HOVER)])
         st.configure("Play.TButton", background=A, foreground=ink_on(A), borderwidth=0, padding=(12, 4),
                      font=self.f_bold)
         st.map("Play.TButton", background=[("active", self.ACCENT_HI), ("pressed", A)])
@@ -572,7 +615,7 @@ class App:
         st.map("TCombobox", fieldbackground=[("readonly", F)], foreground=[("readonly", T)])
         st.configure("Treeview", background=B, fieldbackground=B, foreground=T, rowheight=28, borderwidth=0,
                      font=self.f_norm)
-        st.map("Treeview", background=[("selected", self.SEL)], foreground=[("selected", "#ffffff")])
+        st.map("Treeview", background=[("selected", self.SEL)], foreground=[("selected", T if night else "#ffffff")])
         st.configure("Treeview.Heading", background=B, foreground=S, borderwidth=0, relief="flat",
                      font=self.f_small, padding=(4, 4))
         st.map("Treeview.Heading", background=[("active", B)])
@@ -590,7 +633,7 @@ class App:
         st.configure("Title.TLabel", background=B, foreground=T, font=big)
         st.configure("Field.TFrame", background=F)
         st.configure("FieldIcon.TLabel", background=F, foreground=S, font=(self.f_norm[0], 12))
-        st.configure("Hint.TLabel", background=F, foreground="#6f6f6f")
+        st.configure("Hint.TLabel", background=F, foreground=self.HINT)
         st.configure("Search.TEntry", fieldbackground=F, background=F, borderwidth=0, padding=(6, 4))
         st.map("Search.TEntry", fieldbackground=[("focus", F)], bordercolor=[("focus", F)],
                lightcolor=[("focus", F)], darkcolor=[("focus", F)])
@@ -602,20 +645,20 @@ class App:
         st.configure("Link.TButton", width=0, background=B, foreground=A, padding=(6, 2), borderwidth=0)
         st.map("Link.TButton", background=[("active", F)], foreground=[("active", self.ACCENT_HI)])
         st.configure("NowTitle.TLabel", background=P, foreground=T, font=self.f_bold)
-        st.configure("Ctl.TButton", width=0, background=P, foreground="#cfcfcf", font=(self.f_norm[0], 11), padding=(6, 2),
+        st.configure("Ctl.TButton", width=0, background=P, foreground=self.SOFT, font=(self.f_norm[0], 11), padding=(6, 2),
                      borderwidth=0)
-        st.map("Ctl.TButton", background=[("active", P)], foreground=[("active", "#ffffff"), ("pressed", A)])
-        st.configure("Chip.TButton", width=0, background=F, foreground="#cfcfcf", font=self.f_small, padding=(10, 3),
+        st.map("Ctl.TButton", background=[("active", P)], foreground=[("active", T), ("pressed", A)])
+        st.configure("Chip.TButton", width=0, background=F, foreground=self.SOFT, font=self.f_small, padding=(10, 3),
                      borderwidth=0)
-        st.map("Chip.TButton", background=[("active", "#333333")], foreground=[("active", "#ffffff")])
+        st.map("Chip.TButton", background=[("active", self.HOVER)], foreground=[("active", T)])
         st.configure("Side.TFrame", background=P)
         st.configure("Nav.Treeview", background=P, fieldbackground=P, rowheight=32, indent=0,
                      font=(self.f_norm[0], 10))
-        st.map("Nav.Treeview", background=[("selected", "#2b2b2b")], foreground=[("selected", A)])
+        st.map("Nav.Treeview", background=[("selected", self.HOVER if night else "#2b2b2b")], foreground=[("selected", A)])
         st.layout("Nav.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
             ("Treeitem.text", {"side": "left", "sticky": ""})]})])
         st.configure("Nav.Treeview.Item", padding=(10, 0))
-        st.configure("Slim.Vertical.TScrollbar", background="#2e2e2e", troughcolor=B, borderwidth=0,
+        st.configure("Slim.Vertical.TScrollbar", background=self.HOVER, troughcolor=B, borderwidth=0,
                      arrowsize=0, width=8)
         st.layout("Slim.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
             ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
@@ -638,6 +681,7 @@ class App:
         r.bind_all("<Control-n>", lambda e: self.pb_next())
         r.bind_all("<Control-f>", lambda e: (self.search_entry.focus_set(), self.search_entry.select_range(0, "end")))
         r.bind_all("<F5>", lambda e: self.refresh_feeds(False))
+        r.bind_all("<Control-l>", lambda e: self.toggle_night())
         r.bind_all("<bracketleft>", guard(lambda: self.pb_speed(-0.1)))
         r.bind_all("<bracketright>", guard(lambda: self.pb_speed(0.1)))
         t = self.tree
