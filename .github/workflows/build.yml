@@ -43,6 +43,8 @@ jobs:
           "BUILD = ${{ github.run_number }}" | Out-File -Encoding ascii podlite/_build.py
           python -m pip install pyinstaller
           python -m PyInstaller --noconfirm --windowed --name PodLite run.py
+          # small app-only zip used by in-app updates (keeps the mpv.exe you already have)
+          Compress-Archive -Path dist/PodLite -DestinationPath ../PodLite-windows-update-${{ github.run_number }}.zip
       - name: Bundle mpv (audio engine)
         working-directory: pc
         env:
@@ -65,7 +67,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PodLite-windows
-          path: PodLite-windows-${{ github.run_number }}.zip
+          path: PodLite-windows-*.zip
 
   release:
     needs: [android, windows]

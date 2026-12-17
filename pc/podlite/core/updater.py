@@ -24,8 +24,11 @@ def check():
         build = int(tag.replace("build-", ""))
     except ValueError:
         return None
-    url = next((a["browser_download_url"] for a in data.get("assets", [])
-                if a.get("name", "").startswith("PodLite-windows") and a["name"].endswith(".zip")), "")
+    zips = [a for a in data.get("assets", []) if a.get("name", "").startswith("PodLite-windows")
+            and a["name"].endswith(".zip")]
+    # the small "-update" zip leaves out mpv.exe, which is already installed
+    zips.sort(key=lambda a: 0 if "-update-" in a["name"] else 1)
+    url = zips[0]["browser_download_url"] if zips else ""
     if build <= BUILD or not url:
         return None
     return {"build": build, "zip_url": url, "page": data.get("html_url", "")}
