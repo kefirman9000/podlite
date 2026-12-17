@@ -114,6 +114,8 @@ class Player:
         self.on_died = on_died or (lambda msg: None)
         self.wid = wid               # native window id to draw video into (embedded video)
         self.hover = False
+        self.has_video = False
+        self._need_tracks = False
         self.log = log
         self.proc = None
         self.conn = None
@@ -273,6 +275,7 @@ class Player:
         if self.log and ev in ("file-loaded", "end-file"):
             self.log.info("mpv event %s %s", ev, {k: v for k, v in msg.items() if k != "event"})
         if ev == "file-loaded":
+            self._need_tracks = True
             if self.pending_seek > 1:
                 # seek inline: we are inside a read loop, so just send — the reply is ignored later
                 self.conn.send({"command": ["seek", self.pending_seek, "absolute"]})
@@ -306,6 +309,7 @@ class Player:
                     url, start, speed, video = arg
                     self.pending_seek = start
                     self.loaded = True
+                    self.has_video = False
                     self._request(["set_property", "vid", "auto" if video else "no"])
                     if speed:
                         self._request(["set_property", "speed", float(speed)])
@@ -325,6 +329,13 @@ class Player:
                         and not self.status.get("paused", True):
                     last_level = now
                     self._read_level()
+                if self._need_tracks:
+                    self._need_tracks = False
+                    tl = self._get("track-list", []) or []
+                    self.has_video = any(t.get("type") == "video" and not t.get("albumart") for t in tl)
+                    if self.log:
+                        self.log.info("tracks: %s", [(t.get("type"), t.get("codec"), t.get("albumart", False))
+                                                     for t in tl])
                 if now - last_poll >= self.POLL or kind:
                     last_poll = now
                     st = {
@@ -336,6 +347,7 @@ class Player:
                         "volume": self._get("volume", 100) or 100,
                         "buffering": bool(self._get("paused-for-cache", False)),
                         "video": bool(self._get("vo-configured", False)),
+                        "has_video": self.has_video,
                     }
                     self.status = st
                     self.on_status(st)

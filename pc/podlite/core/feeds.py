@@ -21,6 +21,7 @@ _BR_RE = re.compile(r"<\s*(br|/p|/div|/li|/h\d)\s*/?\s*>", re.I)
 _WS_RE = re.compile(r"[ \t\r\f\v]+")
 _NL_RE = re.compile(r"\n\s*\n+")
 _BAD_AMP = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)")
+VIDEO_EXT = re.compile(r"\.(mp4|m4v|mov|webm|mkv)(\?|$)", re.I)
 _AUDIO_EXT = re.compile(r"\.(mp3|m4a|aac|ogg|opus|wav|flac|mp4|m4b)(\?|$)", re.I)
 
 
@@ -108,9 +109,11 @@ def parse_feed(data):
     }
     for it in ch.findall("item"):
         url = ""
+        mtype = ""
         enc = it.find("enclosure")
         if enc is not None:
             url = enc.get("url", "")
+            mtype = enc.get("type", "")
         if not url:
             m = it.find("media:content", NS)
             if m is not None:
@@ -132,6 +135,7 @@ def parse_feed(data):
             "audio_url": url.strip(),
             "description": html_to_text(desc),
             "link": _text(it, "link"),
+            "media": "video" if mtype.startswith("video") or VIDEO_EXT.search(url) else "",
         })
     feed["episodes"].sort(key=lambda e: e["pub_ts"], reverse=True)
     return feed

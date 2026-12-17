@@ -29,12 +29,28 @@ app = App(root, data_dir=data)
 result = {}
 
 
+def dump(img, name):
+    """Print a small JPEG as base64 in the log (CI artifacts aren't always downloadable)."""
+    import base64
+    import io
+    im = img.convert("RGB")
+    im.thumbnail((700, 700))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=70)
+    b = base64.b64encode(buf.getvalue()).decode()
+    print(f"IMG-BEGIN {name}", flush=True)
+    for i in range(0, len(b), 3000):
+        print("IMG " + b[i:i + 3000], flush=True)
+    print(f"IMG-END {name}", flush=True)
+
+
 def shot(name):
     from PIL import ImageGrab
     root.update()
     x, y = root.winfo_rootx(), root.winfo_rooty()
     img = ImageGrab.grab(bbox=(x, y, x + root.winfo_width(), y + root.winfo_height()))
     img.save(os.path.join(out, name + ".png"))
+    dump(img, name)
     return img
 
 
@@ -53,7 +69,7 @@ def check():
     from PIL import ImageGrab
     x, y = vb.winfo_rootx(), vb.winfo_rooty()
     crop = ImageGrab.grab(bbox=(x, y, x + vb.winfo_width(), y + vb.winfo_height()))
-    px = list(crop.convert("L").getdata())
+    px = list(crop.convert("L").resize((64, 36)).tobytes())
     result["video_brightness"] = sum(px) / max(1, len(px))
     app.toggle_pip()
     root.after(2500, pip)
@@ -61,17 +77,21 @@ def check():
 
 def pip():
     from PIL import ImageGrab
-    ImageGrab.grab().save(os.path.join(out, "2-pip-fullscreen.png"))
+    full = ImageGrab.grab()
+    full.save(os.path.join(out, "2-pip-fullscreen.png"))
+    dump(full, "2-pip-fullscreen")
     app.toggle_pip()
     root.after(1500, done)
 
 
 def done():
     shot("3-docked-again")
-    print("RESULT", result)
+    print("RESULT", result, flush=True)
     with open(os.path.join(out, "result.txt"), "w") as f:
         f.write(repr(result))
     for fn in os.listdir(os.path.join(data, "logs")):
+        print("LOG", fn, open(os.path.join(data, "logs", fn), encoding="utf-8", errors="replace").read()[-4000:],
+              flush=True)
         with open(os.path.join(data, "logs", fn), encoding="utf-8", errors="replace") as src, \
                 open(os.path.join(out, fn), "w", encoding="utf-8") as dst:
             dst.write(src.read())

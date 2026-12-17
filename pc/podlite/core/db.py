@@ -89,6 +89,9 @@ class DB:
         self.c.execute("PRAGMA foreign_keys=ON")
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
+        cols = {r[1] for r in self.c.execute("PRAGMA table_info(episodes)")}
+        if "media" not in cols:
+            self.c.execute("ALTER TABLE episodes ADD COLUMN media TEXT NOT NULL DEFAULT ''")
         if not self.c.execute("SELECT 1 FROM playlists WHERE id=?", (UP_NEXT_ID,)).fetchone():
             self.c.execute("INSERT INTO playlists(id,name,builtin) VALUES(?,?,1)", (UP_NEXT_ID, "Up Next"))
         self.c.commit()
@@ -140,17 +143,18 @@ class DB:
         new = 0
         for ep in feed["episodes"][:max_eps]:
             r = self.c.execute(
-                """INSERT OR IGNORE INTO episodes(podcast_id,guid,title,pub_ts,duration,audio_url,description,link)
-                   VALUES(?,?,?,?,?,?,?,?)""",
+                """INSERT OR IGNORE INTO episodes(podcast_id,guid,title,pub_ts,duration,audio_url,description,link,media)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
                 (pid, ep["guid"], ep["title"], ep["pub_ts"], ep["duration"], ep["audio_url"],
-                 ep["description"], ep["link"]))
+                 ep["description"], ep["link"], ep.get("media", "")))
             if r.rowcount:
                 new += 1
             else:
                 self.c.execute(
                     """UPDATE episodes SET title=?, audio_url=?, duration=CASE WHEN ?>0 THEN ? ELSE duration END,
-                       description=? WHERE podcast_id=? AND guid=?""",
-                    (ep["title"], ep["audio_url"], ep["duration"], ep["duration"], ep["description"], pid, ep["guid"]))
+                       description=?, media=? WHERE podcast_id=? AND guid=?""",
+                    (ep["title"], ep["audio_url"], ep["duration"], ep["duration"], ep["description"],
+                     ep.get("media", ""), pid, ep["guid"]))
         self.c.commit()
         return new
 
@@ -160,7 +164,7 @@ class DB:
 
     # ---------- episodes ----------
     _EP_COLS = """e.id, e.podcast_id, e.title, e.pub_ts, e.duration, e.audio_url, e.position, e.played,
-                  e.description, e.link, p.title AS podcast_title"""
+                  e.description, e.link, e.media, p.title AS podcast_title"""
 
     def episodes_for(self, pid, limit=1000):
         return self.c.execute(

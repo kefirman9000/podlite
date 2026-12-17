@@ -348,7 +348,7 @@ class App:
         if self.db.get("viz") == "1":
             self.root.after(300, lambda: self.toggle_viz(force=True))
         self.status_var = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.status_var, width=26, anchor="e", style="Sub.TLabel").pack(side="left", padx=(12, 6))
+        ttk.Label(top, textvariable=self.status_var, width=40, anchor="e", style="Sub.TLabel").pack(side="left", padx=(12, 6))
         ttk.Button(top, text="⋯", style="Icon.TButton", command=self._main_menu).pack(side="left")
 
         # ----- player bar (packed before the body so it never gets squeezed) -----
@@ -415,8 +415,7 @@ class App:
         self.speed_var = tk.StringVar(value=f"{float(self.db.get('speed')):.1f}×")
         sp = ttk.Button(rt, textvariable=self.speed_var, style="Chip.TButton", command=self._speed_menu)
         sp.pack(side="left", padx=(0, 6))
-        self.video_btn = ttk.Button(rt, style="Chip.TButton", command=self.toggle_video,
-                                    text="Video" if self.db.get("video") != "0" else "Audio only")
+        self.video_btn = ttk.Button(rt, style="Chip.TButton", command=self.toggle_video, text="Video: auto")
         self.video_btn.pack(side="left", padx=(0, 6))
         self.pip_on = False
         ttk.Frame(rt, style="Bar.TFrame", width=6).pack(side="left")
@@ -713,6 +712,12 @@ class App:
         st.configure("Chip.TButton", width=0, background=F, foreground=self.SOFT, font=self.f_small, padding=(10, 3),
                      borderwidth=0)
         st.map("Chip.TButton", background=[("active", self.HOVER)], foreground=[("active", T)])
+        st.configure("ChipHot.TButton", width=0, background=A, foreground=ink_on(A), font=self.f_small, padding=(10, 3),
+                     borderwidth=0)
+        st.map("ChipHot.TButton", background=[("active", self.ACCENT_HI)])
+        st.configure("ChipOn.TButton", width=0, background=F, foreground=A, font=self.f_small, padding=(10, 3),
+                     borderwidth=0)
+        st.map("ChipOn.TButton", background=[("active", self.HOVER)])
         st.configure("Side.TFrame", background=P)
         st.configure("Nav.Treeview", background=P, fieldbackground=P, rowheight=32, indent=0,
                      font=(self.f_norm[0], 10))
@@ -930,11 +935,34 @@ class App:
     def toggle_video(self):
         on = self.db.get("video") == "0"
         self.db.set("video", "1" if on else "0")
-        self.video_btn.configure(text="Video" if on else "Audio only")
         self.player.set_video(on)
+        has = bool(self.pb.status.get("has_video"))
+        if on:
+            self.set_status("Video on — shows in the bottom-left corner" if has else
+                            "Video on — shows automatically for video episodes")
+        else:
+            self.set_status("Audio only — video won't be decoded")
+        self._video_chip(has)
+
+    def _video_chip(self, has):
+        on = self.db.get("video") != "0"
+        if has and not on:
+            text, style = "▣ Show video", "ChipHot.TButton"
+        elif has:
+            text, style = "▣ Video on", "ChipOn.TButton"
+        else:
+            text, style = ("Video: auto" if on else "Audio only"), "Chip.TButton"
+        if self.video_btn.cget("text") != text:
+            self.video_btn.configure(text=text, style=style)
 
     # ---------- embedded video ----------
     def _update_video(self, st):
+        has = bool(st.get("has_video"))
+        if has != getattr(self, "_had_video", False):
+            self._had_video = has
+            if has and self.db.get("video") == "0":
+                self.set_status("This episode has video — click ▣ Show video")
+        self._video_chip(has)
         want = bool(st.get("video")) and self.db.get("video") != "0"
         if want != self.video_shown:
             self.video_shown = want
@@ -1102,7 +1130,7 @@ class App:
             self.tree.heading("#0", text="Episode")
             self.tree.column("#0", width=380, stretch=True)
             for c, t, w in (("podcast", "Podcast", 170), ("date", "Date", 80), ("len", "Length", 70),
-                            ("state", "", 60)):
+                            ("state", "", 90)):
                 self.tree.heading(c, text=t)
                 self.tree.column(c, width=w, stretch=(c == "podcast"))
         else:
@@ -1196,6 +1224,8 @@ class App:
                 state, tags = fmt_time(e["position"]), ()
             else:
                 state, tags = "", ()
+            if e["media"] == "video" and e["id"] != cur:
+                state = ("▣ video  " + state).strip()
             iid = f"e{e['id']}"
             if self.tree.exists(iid):
                 continue
