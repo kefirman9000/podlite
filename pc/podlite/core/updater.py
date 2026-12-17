@@ -96,7 +96,7 @@ if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{
   Start-Sleep -Seconds 2
 }}
 L "  old app closed, copying"
-$out = & robocopy {q(staged)} {q(app_dir)} /E /R:10 /W:1 /NFL /NDL /NJH /NP 2>&1
+$out = & robocopy {q(staged)} {q(app_dir)} /E /IS /IT /R:10 /W:1 /NFL /NDL /NJH /NP 2>&1
 $code = $LASTEXITCODE
 Add-Content -LiteralPath $log -Value $out
 if ($code -ge 8) {{ L ("  COPY FAILED, robocopy code " + $code) }} else {{ L ("  copy ok (robocopy code " + $code + ")") }}
