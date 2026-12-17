@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .core import charts, directory, feeds, opml, radio, updater
+from .core import backup, charts, directory, feeds, opml, radio, updater
 from .core.db import DB, UP_NEXT_ID, default_data_dir
 from .core.diagnostics import VERSION, KeepAwake, make_bug_report, setup_logging
 from .core.playback import Playback
@@ -444,6 +444,9 @@ class App:
         m.add_command(label="Refresh all feeds    F5", command=lambda: self.refresh_feeds(False))
         m.add_command(label="Add feed by URL…", command=self.add_feed_url)
         m.add_separator()
+        m.add_command(label="Export backup (for phone/PC)…", command=self.export_backup)
+        m.add_command(label="Import backup…", command=self.import_backup)
+        m.add_separator()
         m.add_command(label="Import OPML…", command=self.import_opml)
         m.add_command(label="Export OPML…", command=self.export_opml)
         m.add_separator()
@@ -465,6 +468,9 @@ class App:
     def toggle_night(self):
         """Night Owl: pure black, dim red. Rebuilds the window in place; playback keeps going."""
         self.db.set("night_owl", "0" if self.db.get("night_owl") == "1" else "1")
+        self._rebuild()
+
+    def _rebuild(self):
         view = self.view
         for w in self.root.winfo_children():
             w.destroy()
@@ -1619,6 +1625,37 @@ class App:
         self.reload_nav()
         self.set_status(f"Imported {len(new)} podcasts")
         self.refresh_feeds(False, new)
+
+    def export_backup(self):
+        path = filedialog.asksaveasfilename(defaultextension=".json", initialfile="podlite-backup.json",
+                                            filetypes=[("PodLite backup", "*.json")])
+        if not path:
+            return
+        self.pb.save_position()
+        try:
+            n = backup.export_backup(self.db, path)
+            messagebox.showinfo("Backup saved", f"Saved {n['podcasts']} shows, {n['episodes']} episode states, "
+                                f"{n['playlists']} playlists and {n['radio']} radio favorites.\n\n"
+                                "Import this file in PodLite on your phone or another PC.")
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e))
+
+    def import_backup(self):
+        path = filedialog.askopenfilename(filetypes=[("PodLite backup", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            n = backup.import_backup(self.db, path)
+        except Exception as e:
+            messagebox.showerror("Import failed", str(e))
+            return
+        self.log.info("imported backup %s: %s", path, n)
+        self.suggest_cache = None
+        self.player.set_volume(float(self.db.get("volume") or 100))
+        self._rebuild()   # picks up accent / Night Owl / visualizer settings
+        self.refresh_feeds(False, n["new_podcasts"])
+        messagebox.showinfo("Backup imported", f"Added {len(n['new_podcasts'])} new shows, restored "
+                            f"{n['episodes']} episode states, {n['playlists']} playlists and {n['radio']} radio favorites.")
 
     def export_opml(self):
         path = filedialog.asksaveasfilename(defaultextension=".opml", initialfile="podlite-subscriptions.opml")

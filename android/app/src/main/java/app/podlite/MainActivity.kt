@@ -947,8 +947,49 @@ class MainActivity : Activity() {
                 db.setSetting("pip_auto", if (db.setting("pip_auto") != "0") "0" else "1")
             },
             "Check for updates (build ${Updater.currentBuild(this)})" to { checkUpdate(manual = true) },
+            "Export backup (for PC/phone)…" to { exportBackup() },
+            "Import backup…" to { importBackup() },
             "Save bug report…" to { bugReport() },
         ))
+    }
+
+    // ================= backup =================
+    private val REQ_EXPORT = 41
+    private val REQ_IMPORT = 42
+
+    private fun exportBackup() {
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "podlite-backup.json"), REQ_EXPORT)
+    }
+
+    private fun importBackup() {
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*"), REQ_IMPORT)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        if (requestCode == REQ_EXPORT) bg {
+            val json = Backup.export(db)
+            contentResolver.openOutputStream(uri, "wt")?.use { it.write(json.toByteArray()) }
+            onUi { toast("Backup saved") }
+        } else if (requestCode == REQ_IMPORT) bg {
+            val text = contentResolver.openInputStream(uri)?.use { String(it.readBytes(), Charsets.UTF_8) } ?: ""
+            val r = Backup.import(db, text)
+            AppLog.i("imported backup: ${r.newPodcasts.size} shows, ${r.episodes} episodes, ${r.playlists} playlists")
+            onUi {
+                toast("Imported ${r.newPodcasts.size} new shows, ${r.playlists} playlists, ${r.radio} stations")
+                refreshFeeds(false, r.newPodcasts)
+                PlaybackService.instance?.refreshNext()
+                recreate()   // applies imported accent / Night Owl / visualizer settings
+            }
+        }
     }
 
     private fun pickAccent() {

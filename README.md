@@ -28,6 +28,8 @@ How it keeps playing all night:
 
 **Bug report:** tap ⋯ → *Save bug report…*. It bundles the last 5 session logs (heartbeat every minute, every pause, focus loss, error and retry), plus Android's own record of why the app last exited, and opens the share sheet.
 
+**Backup / move between phone and PC:** ⋯ → *Export backup* saves `podlite-backup.json`, and *Import backup* on the other device merges it in. Both apps use the same file. It carries your followed shows, played and in-progress episodes with resume points, playlists and Up Next, radio favorites, and your main settings. Nothing already on the device is deleted.
+
 **Widget:** long-press the home screen → Widgets → PodLite. It has ↺ 15s back, ▶/❚❚, and ⏭ next. Play resumes your last episode where you left off, or starts Up Next. Tap the title to open the app.
 
 Usage: tap an episode to play it. Long-press for *Play next*, *Add to Up Next*, *Add to playlist*, *Mark played* and reordering.
