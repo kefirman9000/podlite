@@ -68,7 +68,7 @@ def _genre_pairs(genres_field):
                 yield gid, name
 
 
-def suggestions(followed, country="us", per_genre=25, max_genres=4, exclude_feeds=(), exclude_ids=()):
+def suggestions(followed, country="us", per_genre=100, max_genres=10, exclude_feeds=(), exclude_ids=()):
     """followed: iterable of dicts/rows with a 'genres' field ("id:name|...").
 
     Ranks top shows in the genres you follow most; shows appearing in several of
@@ -101,27 +101,19 @@ def suggestions(followed, country="us", per_genre=25, max_genres=4, exclude_feed
     errors = []
     for key, c in counts.most_common(max_genres):
         name = names[key]
-        try:
-            if key.isdigit():
-                res = top(country, key, per_genre)
-            else:
-                res = search(name, country, per_genre)
-        except Exception as e:  # chart endpoint missing -> search by name
-            errors.append(e)
+        if key.isdigit():
             try:
-                res = search(name, country, per_genre)
-            except Exception as e2:
-                errors.append(e2)
-                continue
-        add(res, f"Top in {name}", float(c))
-
-    if not scored:
+                add(top(country, key, per_genre), f"Top in {name}", float(c))
+            except Exception as e:
+                errors.append(e)
         try:
-            add(top(country, None, 50), "Top podcasts", 1.0)
+            add(search(name, country, 50), f"Popular in {name}", c * 0.5)
         except Exception as e:
             errors.append(e)
-            if not counts:
-                raise
+    try:
+        add(top(country, None, 100), "Top podcasts", 0.3)
+    except Exception as e:
+        errors.append(e)
     if not scored and errors:
         raise errors[-1]
     return sorted(scored.values(), key=lambda r: -r["score"])

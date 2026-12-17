@@ -82,12 +82,7 @@ class App:
 
     # ================= UI construction =================
     def _build(self):
-        st = ttk.Style()
-        try:
-            st.theme_use("vista" if os.name == "nt" else "clam")
-        except tk.TclError:
-            pass
-        st.configure("Treeview", rowheight=22)
+        self._theme()
 
         menubar = tk.Menu(self.root)
         m = tk.Menu(menubar, tearoff=False)
@@ -110,7 +105,7 @@ class App:
         menubar.add_cascade(label="Help", menu=h)
         self.root.config(menu=menubar)
 
-        top = ttk.Frame(self.root, padding=(6, 6, 6, 2))
+        top = ttk.Frame(self.root, padding=(10, 10, 10, 6))
         top.pack(fill="x")
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(top, textvariable=self.search_var)
@@ -120,19 +115,19 @@ class App:
         ttk.Button(top, text="Find podcasts", command=self.search_podcasts).pack(side="left", padx=(4, 0))
         ttk.Button(top, text="Search my episodes", command=self.search_library).pack(side="left", padx=(4, 0))
         self.status_var = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.status_var, width=28, anchor="e").pack(side="left", padx=(8, 0))
+        ttk.Label(top, textvariable=self.status_var, width=28, anchor="e", style="Sub.TLabel").pack(side="left", padx=(8, 0))
 
         pw = ttk.PanedWindow(self.root, orient="horizontal")
         pw.pack(fill="both", expand=True, padx=6, pady=2)
 
         navf = ttk.Frame(pw)
-        self.nav = ttk.Treeview(navf, show="tree", selectmode="browse")
+        self.nav = ttk.Treeview(navf, show="tree", selectmode="browse", style="Nav.Treeview")
         self.nav.column("#0", width=230)
         sb = ttk.Scrollbar(navf, command=self.nav.yview)
         self.nav.configure(yscrollcommand=sb.set)
         self.nav.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
-        self.nav.tag_configure("hdr", foreground="#777")
+        self.nav.tag_configure("hdr", foreground=self.SUB, font=self.f_small)
         self.nav.bind("<<TreeviewSelect>>", lambda e: self._nav_changed())
         self.nav.bind("<Button-3>", self._nav_menu)
         pw.add(navf, weight=1)
@@ -141,7 +136,7 @@ class App:
         self.toolbar = ttk.Frame(right)
         self.toolbar.pack(fill="x", pady=(0, 2))
         self.title_var = tk.StringVar()
-        ttk.Label(right, textvariable=self.title_var, font=("TkDefaultFont", 10, "bold")).pack(anchor="w")
+        ttk.Label(right, textvariable=self.title_var, style="Title.TLabel", font=self.f_title).pack(anchor="w", pady=(2, 4))
         lf = ttk.Frame(right)
         lf.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(lf, selectmode="extended")
@@ -149,48 +144,114 @@ class App:
         self.tree.configure(yscrollcommand=sb2.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb2.pack(side="left", fill="y")
-        self.tree.tag_configure("played", foreground="#888")
-        self.tree.tag_configure("now", font=("TkDefaultFont", 9, "bold"))
+        self.tree.tag_configure("played", foreground="#6a6a6a")
+        self.tree.tag_configure("now", foreground=self.ACCENT, font=self.f_bold)
         self.tree.bind("<Double-1>", lambda e: self.activate())
         self.tree.bind("<Return>", lambda e: self.activate())
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
         self.tree.bind("<Button-3>", self._list_menu)
-        self.detail = tk.Text(right, height=7, wrap="word", relief="flat", padx=6, pady=4,
-                              background=self.root.cget("background"))
+        self.detail = tk.Text(right, height=7, wrap="word", relief="flat",
+                              background=self.PANEL, foreground=self.TEXT, insertbackground=self.TEXT,
+                              borderwidth=0, highlightthickness=0, font=self.f_norm, padx=12, pady=8)
         self.detail.pack(fill="x", pady=(4, 0))
         self.detail.configure(state="disabled")
         pw.add(right, weight=4)
 
         # ----- player bar -----
-        bar = ttk.Frame(self.root, padding=(6, 2, 6, 6))
+        bar = ttk.Frame(self.root, padding=(12, 8, 12, 10), style="Bar.TFrame")
         bar.pack(fill="x")
         self.now_var = tk.StringVar(value="Nothing playing")
-        ttk.Label(bar, textvariable=self.now_var, anchor="w").pack(fill="x")
-        row = ttk.Frame(bar)
-        row.pack(fill="x")
-        ttk.Button(row, text="«", width=4, command=self.pb_back).pack(side="left")
-        self.play_btn = ttk.Button(row, text="Play", width=7, command=self.pb_toggle)
-        self.play_btn.pack(side="left", padx=2)
-        ttk.Button(row, text="»", width=4, command=self.pb_fwd).pack(side="left")
-        ttk.Button(row, text="Next", width=6, command=self.pb_next).pack(side="left", padx=(2, 8))
+        ttk.Label(bar, textvariable=self.now_var, anchor="w", style="Bar.TLabel", font=self.f_bold).pack(fill="x")
+        prog = ttk.Frame(bar, style="Bar.TFrame")
+        prog.pack(fill="x", pady=(4, 4))
         self.pos_var = tk.StringVar(value="0:00")
-        ttk.Label(row, textvariable=self.pos_var, width=8, anchor="e").pack(side="left")
-        self.scale = ttk.Scale(row, from_=0, to=1, orient="horizontal")
+        ttk.Label(prog, textvariable=self.pos_var, width=8, anchor="w", style="BarSub.TLabel").pack(side="left")
+        self.scale = ttk.Scale(prog, from_=0, to=1, orient="horizontal")
         self.scale.pack(side="left", fill="x", expand=True, padx=4)
         self.scale.bind("<ButtonPress-1>", lambda e: setattr(self, "dragging", True))
         self.scale.bind("<ButtonRelease-1>", self._seek_release)
         self.dur_var = tk.StringVar(value="0:00")
-        ttk.Label(row, textvariable=self.dur_var, width=8).pack(side="left")
-        ttk.Button(row, text="−", width=2, command=lambda: self.pb_speed(-0.1)).pack(side="left")
+        ttk.Label(prog, textvariable=self.dur_var, width=8, anchor="e", style="BarSub.TLabel").pack(side="left")
+        row = ttk.Frame(bar, style="Bar.TFrame")
+        row.pack(fill="x")
+        mid = ttk.Frame(row, style="Bar.TFrame")
+        mid.pack(side="left", expand=True)
+        ttk.Button(mid, text=f"−{self.db.get('skip_back')}s", style="Bar.TButton", command=self.pb_back).pack(side="left")
+        self.play_btn = ttk.Button(mid, text="Play", width=8, style="Play.TButton", command=self.pb_toggle)
+        self.play_btn.pack(side="left", padx=8)
+        ttk.Button(mid, text=f"+{self.db.get('skip_forward')}s", style="Bar.TButton", command=self.pb_fwd).pack(side="left")
+        ttk.Button(mid, text="Next ›", style="Bar.TButton", command=self.pb_next).pack(side="left", padx=(8, 0))
+        right_c = ttk.Frame(row, style="Bar.TFrame")
+        right_c.pack(side="right")
+        ttk.Button(right_c, text="−", width=2, style="Bar.TButton", command=lambda: self.pb_speed(-0.1)).pack(side="left")
         self.speed_var = tk.StringVar(value=f"{float(self.db.get('speed')):.1f}x")
-        ttk.Label(row, textvariable=self.speed_var, width=5, anchor="center").pack(side="left")
-        ttk.Button(row, text="+", width=2, command=lambda: self.pb_speed(0.1)).pack(side="left")
-        ttk.Label(row, text="  Vol").pack(side="left")
-        self.vol = ttk.Scale(row, from_=0, to=130, orient="horizontal", length=90,
+        ttk.Label(right_c, textvariable=self.speed_var, width=5, anchor="center", style="Bar.TLabel").pack(side="left")
+        ttk.Button(right_c, text="+", width=2, style="Bar.TButton", command=lambda: self.pb_speed(0.1)).pack(side="left")
+        ttk.Label(right_c, text="   Vol", style="BarSub.TLabel").pack(side="left")
+        self.vol = ttk.Scale(right_c, from_=0, to=130, orient="horizontal", length=90,
                              command=lambda v: self.player.set_volume(float(v)))
         self.vol.set(float(self.db.get("volume") or 100))
         self.vol.bind("<ButtonRelease-1>", lambda e: self.db.set("volume", int(self.vol.get())))
-        self.vol.pack(side="left")
+        self.vol.pack(side="left", padx=(4, 0))
+
+    # ---------- look ----------
+    BG, PANEL, FIELD, TEXT, SUB, ACCENT, SEL, LINE = (
+        "#121212", "#1b1b1b", "#232323", "#e6e6e6", "#8c8c8c", "#e8743b", "#3a2a22", "#262626")
+
+    def _theme(self):
+        family = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+        self.f_norm = (family, 10)
+        self.f_bold = (family, 10, "bold")
+        self.f_title = (family, 12, "bold")
+        self.f_small = (family, 9)
+        r = self.root
+        r.configure(background=self.BG)
+        r.option_add("*Font", self.f_norm)
+        for k, v in (("*Menu.background", self.PANEL), ("*Menu.foreground", self.TEXT),
+                     ("*Menu.activeBackground", self.ACCENT), ("*Menu.activeForeground", "#ffffff"),
+                     ("*Menu.relief", "flat"), ("*TCombobox*Listbox.background", self.FIELD),
+                     ("*TCombobox*Listbox.foreground", self.TEXT),
+                     ("*TCombobox*Listbox.selectBackground", self.ACCENT)):
+            r.option_add(k, v)
+        st = ttk.Style()
+        st.theme_use("clam")
+        B, P, F, T, S, A = self.BG, self.PANEL, self.FIELD, self.TEXT, self.SUB, self.ACCENT
+        st.configure(".", background=B, foreground=T, fieldbackground=F, bordercolor=self.LINE,
+                     lightcolor=B, darkcolor=B, troughcolor=F, focuscolor=A, font=self.f_norm,
+                     insertcolor=T, selectbackground=A, selectforeground="#ffffff")
+        st.configure("TFrame", background=B)
+        st.configure("Bar.TFrame", background=P)
+        st.configure("TLabel", background=B, foreground=T)
+        st.configure("Sub.TLabel", background=B, foreground=S, font=self.f_small)
+        st.configure("Title.TLabel", background=B, foreground=T, font=self.f_title)
+        st.configure("Bar.TLabel", background=P, foreground=T)
+        st.configure("BarSub.TLabel", background=P, foreground=S, font=self.f_small)
+        st.configure("TButton", background=F, foreground=T, borderwidth=0, padding=(10, 5), relief="flat")
+        st.map("TButton", background=[("pressed", A), ("active", "#2e2e2e")])
+        st.configure("Bar.TButton", background=P, foreground=T, borderwidth=0, padding=(8, 4))
+        st.map("Bar.TButton", background=[("pressed", A), ("active", "#2a2a2a")])
+        st.configure("Play.TButton", background=A, foreground="#ffffff", borderwidth=0, padding=(12, 4),
+                     font=self.f_bold)
+        st.map("Play.TButton", background=[("active", "#f08a55"), ("pressed", "#c95f2c")])
+        st.configure("TEntry", fieldbackground=F, foreground=T, borderwidth=0, padding=6)
+        st.configure("TCombobox", fieldbackground=F, background=F, foreground=T, arrowcolor=S, padding=4)
+        st.map("TCombobox", fieldbackground=[("readonly", F)], foreground=[("readonly", T)])
+        st.configure("Treeview", background=B, fieldbackground=B, foreground=T, rowheight=28, borderwidth=0,
+                     font=self.f_norm)
+        st.map("Treeview", background=[("selected", self.SEL)], foreground=[("selected", "#ffffff")])
+        st.configure("Treeview.Heading", background=B, foreground=S, borderwidth=0, relief="flat",
+                     font=self.f_small, padding=(4, 4))
+        st.map("Treeview.Heading", background=[("active", B)])
+        st.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        st.configure("Nav.Treeview", background=P, fieldbackground=P, rowheight=30)
+        st.configure("Vertical.TScrollbar", background=F, troughcolor=B, arrowcolor=S, borderwidth=0,
+                     gripcount=0, arrowsize=10)
+        st.map("Vertical.TScrollbar", background=[("active", "#3a3a3a")])
+        st.configure("Horizontal.TScale", background=A, troughcolor="#333333", borderwidth=0,
+                     sliderthickness=12, gripcount=0)
+        st.configure("TPanedwindow", background=B)
+        st.configure("TCheckbutton", background=B, foreground=T)
+        st.configure("TNotebook", background=B)
 
     def _bind_keys(self):
         r = self.root
@@ -635,7 +696,7 @@ class App:
         feeds_f, ids_f = self.db.followed_keys()
 
         def done(res):
-            self.suggest_cache = res[:100]
+            self.suggest_cache = res[:300]
             if self.view == "disc":
                 self._show_dir(self.suggest_cache, "why")
             self.set_status(f"{len(res)} suggestions")
@@ -734,11 +795,12 @@ class App:
         pid = self.db.add_podcast(r["feed_url"], r.get("title", ""), r.get("author", ""),
                                   r.get("itunes_id", ""), r.get("genres", ""))
         self.log.info("follow %s %s", r.get("title"), r["feed_url"])
+        self.set_status(f"Following {r.get('title') or 'feed'}")
         self.suggest_cache = None
         self.reload_nav(keep=True)
         if self.view in ("search", "disc", "charts"):
             self.refresh_view()
-        self.refresh_feeds(False, [pid], open_after=(len(self.tree.selection()) <= 1))
+        self.refresh_feeds(False, [pid])
 
     def add_feed_url(self):
         url = simpledialog.askstring("Add feed", "RSS feed URL:", parent=self.root)

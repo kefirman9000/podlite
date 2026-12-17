@@ -614,7 +614,8 @@ class MainActivity : Activity() {
         AppLog.i("follow ${d.title} ${d.feedUrl}")
         discoverCache = null
         toast("Following ${d.title.ifEmpty { "feed" }}")
-        refreshFeeds(false, listOf(id), openAfter = id)
+        refreshFeeds(false, listOf(id))
+        render()
     }
 
     private fun addFeedUrl() = askText("Add feed by URL", hintText = "https://…") { url ->
@@ -745,7 +746,7 @@ class MainActivity : Activity() {
     }
 
     // ================= feeds =================
-    private fun refreshFeeds(staleOnly: Boolean, ids: List<Long>? = null, openAfter: Long? = null) {
+    private fun refreshFeeds(staleOnly: Boolean, ids: List<Long>? = null) {
         val pods = ids?.mapNotNull { db.podcast(it) } ?: db.podcasts()
         val now = System.currentTimeMillis()
         val todo = pods.filter { !staleOnly || now - it.lastRefresh > 3600_000 }
@@ -766,8 +767,7 @@ class MainActivity : Activity() {
                 }
                 onUi {
                     refreshing = (refreshing - 1).coerceAtLeast(0)
-                    if (openAfter == p.id) show(Screen.Show(p.id))
-                    else if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search) render()
+                    if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search) render()
                 }
             }
         }

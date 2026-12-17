@@ -98,21 +98,17 @@ object Directory {
             }
         }
         var lastErr: Exception? = null
-        for ((key, c) in counts.entries.sortedByDescending { it.value }.take(4)) {
+        for ((key, c) in counts.entries.sortedByDescending { it.value }.take(10)) {
             val name = names[key] ?: continue
-            try {
-                val list = if (key.all { it.isDigit() }) charts.get(country, key).first else search(name, country, 25)
-                add(list.take(30), "Top in $name", c.toDouble())
-            } catch (e: Exception) {
-                lastErr = e
-                try { add(search(name, country, 25), "Top in $name", c.toDouble()) } catch (e2: Exception) { lastErr = e2 }
+            val w = c.toDouble()
+            if (key.all { it.isDigit() }) {
+                try { add(charts.get(country, key).first, "Top in $name", w) } catch (e: Exception) { lastErr = e }
             }
+            try { add(search(name, country, 50), "Popular in $name", w * 0.5) } catch (e: Exception) { lastErr = e }
         }
-        if (scored.isEmpty()) {
-            try { add(charts.get(country, "").first, "Top podcasts", 1.0) } catch (e: Exception) { lastErr = e }
-        }
+        try { add(charts.get(country, "").first, "Top podcasts", 0.3) } catch (e: Exception) { lastErr = e }
         lastErr?.let { if (scored.isEmpty()) throw it }
-        return scored.values.sortedByDescending { it.score }.take(100)
+        return scored.values.sortedByDescending { it.score }.take(300)
     }
 }
 
@@ -133,7 +129,7 @@ class ChartCache(ctx: Context) {
         (cached(country, gid)?.second ?: 0L) < System.currentTimeMillis() - maxAge
 
     fun fetch(country: String, gid: String): List<DirItem> {
-        val list = Directory.top(country, gid, 50)
+        val list = Directory.top(country, gid, 100)
         val a = JSONArray().apply { list.forEach { put(it.toJson()) } }
         val tmp = File(dir, "tmp-${System.nanoTime()}")
         tmp.writeText(JSONObject().put("ts", System.currentTimeMillis()).put("r", a).toString())
