@@ -304,6 +304,17 @@ class App:
         root.after(800, lambda: self.refresh_feeds(stale_only=True))
         root.after(PERIODIC_REFRESH_MS, self._periodic_refresh)
         root.after(5000, self._chart_daily)
+        target = self.db.get("updating_to")
+        if target and updater.can_self_update():
+            self.db.set("updating_to", "")
+            if updater.BUILD >= int(target):
+                self.log.info("updated to build %s", updater.BUILD)
+                root.after(1200, lambda: self.set_status(f"Updated to build {updater.BUILD} ✓"))
+            else:
+                self.log.error("update to %s did not apply (still %s)", target, updater.BUILD)
+                root.after(1200, lambda: messagebox.showwarning(
+                    "Update didn't apply", f"PodLite is still build {updater.BUILD}. "
+                    "Use ⋯ → Save bug report and send it — it includes the update log."))
         if time.time() - float(self.db.get("last_update_check") or 0) > 12 * 3600:
             root.after(4000, lambda: self.check_update(manual=False))
         root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -1874,7 +1885,7 @@ class App:
                                    f"Build {upd['build']} is available (you have {updater.BUILD}).\n"
                                    "Download and restart now? Your library and positions are kept."):
                 self.set_status("Downloading update…")
-                self.bg(lambda: updater.download_and_stage(upd), self._apply_update,
+                self.bg(lambda: updater.download_and_stage(upd), lambda staged: self._apply_update(staged, upd["build"]),
                         lambda e: messagebox.showerror("Update failed", str(e)))
 
         def fail(e):
@@ -1883,9 +1894,15 @@ class App:
                 self.set_status("Update check failed")
         self.bg(updater.check, done, fail)
 
-    def _apply_update(self, staged):
-        self.log.info("applying update from %s", staged)
-        updater.launch_swap_and_restart(staged)
+    def _apply_update(self, staged, build):
+        self.log.info("applying update to build %s from %s", build, staged)
+        self.db.set("updating_to", build)
+        try:
+            updater.launch_swap_and_restart(staged, self.data_dir)
+        except Exception as e:
+            self.log.error("could not start updater: %r", e)
+            messagebox.showerror("Update failed", str(e))
+            return
         self.quit()
 
     def quit(self):
@@ -1898,7 +1915,12 @@ class App:
         finally:
             self.pool.shutdown(wait=False, cancel_futures=True)
             self.db.close()
+            for h in self.log.handlers:
+                h.flush()
             self.root.destroy()
+            # Background downloads (feeds, charts) must not keep an invisible process alive —
+            # that also blocked the updater, which waits for this process to exit.
+            os._exit(0)
 
 
 def main():

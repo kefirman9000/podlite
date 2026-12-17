@@ -74,6 +74,9 @@ def make_bug_report(data_dir, db, out_path, mpv_exe="", note=""):
         z.writestr("system-info.txt", "\n".join(lines))
         for p in logs:
             z.write(p, "logs/" + os.path.basename(p))
+        upd = os.path.join(data_dir, "logs", "update.log")
+        if os.path.isfile(upd):
+            z.write(upd, "logs/update.log")
     return out_path
 
 
