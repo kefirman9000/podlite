@@ -78,42 +78,38 @@ def launch_swap_and_restart(staged, data_dir):
     log = os.path.join(data_dir, "logs", "update.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     pid = os.getpid()
-    bat = os.path.join(os.path.dirname(staged), "apply-update.bat")
-    with open(bat, "w", encoding="utf-8") as f:
-        f.write(f"""@echo off
-setlocal
-set LOG="{log}"
-echo [%date% %time%] update start: pid {pid} >> %LOG%
-echo   from "{staged}" >> %LOG%
-echo   to   "{app_dir}" >> %LOG%
-set /a n=0
-:wait
-tasklist /FI "PID eq {pid}" /NH 2>nul | find "{pid}" >nul
-if errorlevel 1 goto gone
-set /a n+=1
-if %n% GEQ 40 (
-  echo   still running after 20s, force closing >> %LOG%
-  taskkill /PID {pid} /F >> %LOG% 2>&1
-  ping -n 3 127.0.0.1 >nul
-  goto gone
-)
-ping -n 2 127.0.0.1 >nul
-goto wait
-:gone
-echo   old app closed, copying >> %LOG%
-robocopy "{staged}" "{app_dir}" /E /R:10 /W:1 /NFL /NDL /NJH /NP >> %LOG% 2>&1
-if errorlevel 8 (
-  echo   COPY FAILED with code %errorlevel% >> %LOG%
-) else (
-  echo   copy ok >> %LOG%
-)
-echo   restarting >> %LOG%
-start "" "{exe}"
-echo [%date% %time%] update done >> %LOG%
+
+    def q(p):  # PowerShell single-quoted literal
+        return "'" + p.replace("'", "''") + "'"
+    ps1 = os.path.join(os.path.dirname(staged), "apply-update.ps1")
+    with open(ps1, "w", encoding="utf-8-sig") as f:
+        f.write(f"""$ErrorActionPreference = 'Continue'
+$log = {q(log)}
+function L($m) {{ Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format s) + "] " + $m) }}
+L "update start: waiting for pid {pid}"
+L ("  from " + {q(staged)})
+L ("  to   " + {q(app_dir)})
+try {{ Wait-Process -Id {pid} -Timeout 20 -ErrorAction Stop }} catch {{ }}
+if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{
+  L "  still running after 20s, force closing"
+  Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 2
+}}
+L "  old app closed, copying"
+$out = & robocopy {q(staged)} {q(app_dir)} /E /R:10 /W:1 /NFL /NDL /NJH /NP 2>&1
+$code = $LASTEXITCODE
+Add-Content -LiteralPath $log -Value $out
+if ($code -ge 8) {{ L ("  COPY FAILED, robocopy code " + $code) }} else {{ L ("  copy ok (robocopy code " + $code + ")") }}
+L "  restarting"
+try {{ Start-Process -FilePath {q(exe)} -WorkingDirectory {q(app_dir)} }} catch {{ L ("  restart failed: " + $_) }}
+L "update done"
 """)
-    flags = 0x00000008 | 0x00000200 | 0x08000000      # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+    args = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden", "-File", ps1]
+    flags = 0x08000000 | 0x00000200                      # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
+    kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+              close_fds=True, cwd=os.path.dirname(staged))
     try:
-        subprocess.Popen(["cmd.exe", "/c", bat], creationflags=flags | 0x01000000,   # + BREAKAWAY_FROM_JOB
-                         close_fds=True, cwd=os.path.dirname(staged))
+        subprocess.Popen(args, creationflags=flags | 0x01000000, **kw)   # + BREAKAWAY_FROM_JOB
     except OSError:
-        subprocess.Popen(["cmd.exe", "/c", bat], creationflags=flags, close_fds=True, cwd=os.path.dirname(staged))
+        subprocess.Popen(args, creationflags=flags, **kw)

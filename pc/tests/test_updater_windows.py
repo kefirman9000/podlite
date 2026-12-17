@@ -26,9 +26,9 @@ updater.launch_swap_and_restart(staged, d)
 log = os.path.join(d, "logs", "update.log")
 for _ in range(40):
     time.sleep(1)
-    if os.path.exists(log) and "update done" in open(log).read():
+    if os.path.exists(log) and "update done" in open(log, encoding="utf-8", errors="replace").read():
         break
-print(open(log).read())
+print(open(log, encoding="utf-8", errors="replace").read())
 assert open(os.path.join(app, "PodLite.exe")).read() == "new", "exe not replaced"
 assert open(os.path.join(app, "_internal", "lib.txt")).read() == "new lib", "folder not copied"
 assert open(os.path.join(app, "mpv.exe")).read() == "keep me", "mpv.exe was lost"
