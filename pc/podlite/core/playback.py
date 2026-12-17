@@ -1,0 +1,175 @@
+"""Playback rules: what's playing, resume points, marking played, and auto-play.
+
+UI-agnostic: call these methods from your UI thread; forward the Player's
+callbacks to on_status / on_finished on that same thread.
+"""
+import time
+
+from .db import UP_NEXT_ID
+
+
+class Playback:
+    SAVE_EVERY = 10.0      # seconds between position saves
+    DONE_FRACTION = 0.95   # treat as played when stopped past this point
+
+    MAX_RETRIES = 8
+
+    def __init__(self, db, player, log=None):
+        self.db = db
+        self.player = player
+        self.log = log
+        self.retries = 0
+        self.last_pos = 0.0
+        self._last_beat = 0.0
+        self.current = None        # episode row
+        self.context = None        # playlist id that auto-play advances through (None -> Up Next)
+        self.status = {}
+        self._last_saved = 0.0
+
+    # ---------- control ----------
+    def play(self, eid, context_playlist=None):
+        self.save_position()
+        ep = self.db.episode(eid)
+        if not ep:
+            return None
+        self.current = ep
+        self.context = context_playlist
+        start = ep["position"] if not ep["played"] and ep["position"] > 5 else 0
+        if ep["played"]:
+            self.db.set_played(eid, False)
+        speed = float(self.db.get("speed") or 1.0)
+        self.player.load(ep["audio_url"], start=max(0, start - 3), speed=speed)
+        self._last_saved = start
+        self.last_pos = start
+        self.retries = 0
+        self._log("play #%s '%s' / '%s' from %.0fs (context %s) url=%s", eid, ep["title"],
+                  ep["podcast_title"], start, context_playlist, ep["audio_url"])
+        return ep
+
+    def _log(self, *a):
+        if self.log:
+            self.log.info(*a)
+
+    def resume_after_failure(self):
+        """After a stream error or player restart: reload the current episode at the last good spot.
+        Returns seconds the caller should wait before calling again, or None to give up."""
+        if not self.current:
+            return None
+        if self.retries >= self.MAX_RETRIES:
+            if self.log:
+                self.log.error("giving up on #%s after %d retries", self.current["id"], self.retries)
+            return None
+        self.retries += 1
+        pos = max(0, self.last_pos - 5)
+        if self.log:
+            self.log.warning("retry %d for #%s at %.0fs", self.retries, self.current["id"], pos)
+        speed = float(self.db.get("speed") or 1.0)
+        self.player.load(self.current["audio_url"], start=pos, speed=speed)
+        return min(60, 5 * 2 ** (self.retries - 1))
+
+    def toggle(self):
+        if self.current:
+            if self.status.get("idle", True):
+                self.play(self.current["id"], self.context)
+            else:
+                self.player.toggle_pause()
+                self.save_position()
+
+    def skip_back(self):
+        self.player.seek_rel(-int(self.db.get("skip_back") or 15))
+
+    def skip_forward(self):
+        self.player.seek_rel(int(self.db.get("skip_forward") or 30))
+
+    def set_speed(self, speed):
+        speed = max(0.5, min(3.0, round(speed, 2)))
+        self.db.set("speed", speed)
+        self.player.set_speed(speed)
+        return speed
+
+    def set_volume(self, vol):
+        vol = max(0, min(130, int(vol)))
+        self.db.set("volume", vol)
+        self.player.set_volume(vol)
+        return vol
+
+    def stop(self):
+        self.save_position()
+        self.player.stop()
+
+    def next(self, mark_played=True):
+        """Skip to the next item in the current context. Returns the new episode or None."""
+        if not self.current:
+            return None
+        cur = self.current["id"]
+        if mark_played:
+            self._finish(cur)
+        nxt = self._next_id(cur)
+        if nxt:
+            return self.play(nxt, self.context)
+        self.player.stop()
+        self.current = None
+        return None
+
+    # ---------- player callbacks ----------
+    def on_status(self, st):
+        self.status = st
+        if not self.current or st.get("idle"):
+            return
+        pos = st.get("pos") or 0
+        if pos > 0:
+            if pos > self.last_pos + 30 and self.retries:
+                self.retries = 0  # playing fine again
+            self.last_pos = pos
+        now = time.time()
+        if self.log and now - self._last_beat >= 60:
+            self._last_beat = now
+            self.log.debug("heartbeat #%s pos=%.0f/%.0f paused=%s buffering=%s speed=%s",
+                           self.current["id"], pos, st.get("dur") or 0, st.get("paused"),
+                           st.get("buffering"), st.get("speed"))
+        if abs(pos - self._last_saved) >= self.SAVE_EVERY:
+            self.db.save_position(self.current["id"], pos, st.get("dur"))
+            self._last_saved = pos
+
+    def on_finished(self):
+        if not self.current:
+            return None
+        dur = self.status.get("dur") or self.current["duration"] or 0
+        self._log("finished #%s at %.0fs of %.0fs", self.current["id"], self.last_pos, dur)
+        if dur > 120 and self.last_pos < dur - 60:
+            # stream ended early (dropped connection) — not a real end of episode
+            if self.log:
+                self.log.warning("premature end of stream at %.0f/%.0f, resuming", self.last_pos, dur)
+            return "RETRY"
+        if self.db.get("autoplay") == "1":
+            return self.next(mark_played=True)
+        self._finish(self.current["id"])
+        return None
+
+    # ---------- helpers ----------
+    def save_position(self):
+        if not self.current or not self.status or self.status.get("idle"):
+            return
+        pos, dur = self.status.get("pos") or 0, self.status.get("dur") or 0
+        if dur and pos / dur >= self.DONE_FRACTION:
+            self.db.set_played(self.current["id"], True)
+        else:
+            self.db.save_position(self.current["id"], pos, dur)
+
+    def _finish(self, eid):
+        self.db.set_played(eid, True)
+
+    def _next_id(self, cur):
+        ctx = self.context if self.context is not None else UP_NEXT_ID
+        nxt = self.db.next_in_playlist(ctx, cur)
+        if ctx == UP_NEXT_ID and self.db.get("remove_played_from_up_next") == "1":
+            self.db.remove_from_playlist(UP_NEXT_ID, [cur])
+            if nxt is None:
+                nxt = self.db.next_in_playlist(UP_NEXT_ID, None)
+        if nxt is None and ctx != UP_NEXT_ID:
+            # playlist ran out -> continue with Up Next
+            self.context = None
+            nxt = self.db.next_in_playlist(UP_NEXT_ID, None)
+            if nxt == cur:
+                nxt = self.db.next_in_playlist(UP_NEXT_ID, cur)
+        return nxt

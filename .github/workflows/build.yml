@@ -1,0 +1,65 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Build APK
+        working-directory: android
+        run: gradle :app:assembleRelease --stacktrace
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk PodLite-${{ github.run_number }}.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PodLite-android
+          path: PodLite-${{ github.run_number }}.apk
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build exe
+        working-directory: pc
+        run: |
+          python -m pip install pyinstaller
+          python -m PyInstaller --noconfirm --windowed --name PodLite run.py
+          Compress-Archive -Path dist/PodLite/* -DestinationPath ../PodLite-windows-${{ github.run_number }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PodLite-windows
+          path: PodLite-windows-${{ github.run_number }}.zip
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: PodLite build ${{ github.run_number }}
+          body: Android APK (install over the previous one) and Windows build. Windows needs mpv — see README.
+          files: |
+            PodLite-*.apk
+            PodLite-windows-*.zip

@@ -1,0 +1,293 @@
+package app.podlite
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+
+/**
+ * Owns the player and the "what plays next" rules, so playback keeps going with the UI closed.
+ * Runs as a foreground media service (notification) with a network wake lock + Wi-Fi lock.
+ * The player queue always holds [current, next] so transitions are seamless even in deep sleep.
+ */
+@OptIn(UnstableApi::class)
+class PlaybackService : MediaSessionService(), Player.Listener {
+
+    companion object {
+        @Volatile var instance: PlaybackService? = null
+            private set
+    }
+
+    lateinit var player: ExoPlayer
+        private set
+    private lateinit var session: MediaSession
+    private lateinit var db: Db
+    private val handler = Handler(Looper.getMainLooper())
+
+    var currentId: Long? = null
+        private set
+    /** Playlist that auto-play walks through; null = Up Next. */
+    var contextPlaylist: Long? = null
+        private set
+    private var errorRetries = 0
+    private var lastGoodPos = 0L
+    private var beats = 0
+
+    /** Keep retrying flaky network loads for a long time instead of failing (stays in "buffering"). */
+    private class PatientRetry : DefaultLoadErrorHandlingPolicy() {
+        override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val d = super.getRetryDelayMsFor(info)
+            if (d == C.TIME_UNSET) return d
+            AppLog.w("load error #${info.errorCount}: ${info.exception}")
+            return minOf(info.errorCount * 2000L, 30_000L)
+        }
+        override fun getMinimumLoadableRetryCount(dataType: Int) = 40
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        db = Db.get(this)
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(Net.UA)
+            .setAllowCrossProtocolRedirects(true) // podcast trackers often bounce http <-> https
+            .setConnectTimeoutMs(30_000)
+            .setReadTimeoutMs(30_000)
+        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))
+            .setLoadErrorHandlingPolicy(PatientRetry())
+        val load = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(60_000, 240_000, 2_500, 5_000) // big buffer rides out network blips
+            .build()
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(sources)
+            .setLoadControl(load)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs((db.setting("skip_back").toLongOrNull() ?: 15) * 1000)
+            .setSeekForwardIncrementMs((db.setting("skip_forward").toLongOrNull() ?: 30) * 1000)
+            .build()
+        player.addListener(this)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session = MediaSession.Builder(this, player).setSessionActivity(open).build()
+        instance = this
+        AppLog.i("service created | ${AppLog.deviceState(this)}")
+        restoreLast()
+        handler.postDelayed(tick, 10_000)
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        AppLog.i("task removed (app swiped away); playing=${player.playWhenReady}")
+        if (!player.playWhenReady || player.mediaItemCount == 0) {
+            savePosition()
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        AppLog.i("service destroyed at pos=${player.currentPosition / 1000}s")
+        handler.removeCallbacksAndMessages(null)
+        savePosition()
+        instance = null
+        session.release()
+        player.release()
+        super.onDestroy()
+    }
+
+    // ================= commands (main thread) =================
+    fun playEpisode(id: Long, context: Long?) {
+        savePosition()
+        val ep = db.episode(id) ?: return
+        if (ep.played) db.setPlayed(id, false)
+        currentId = id
+        contextPlaylist = context
+        val start = if (!ep.played && ep.positionMs > 5000) ep.positionMs - 3000 else 0L
+        val items = mutableListOf(item(ep))
+        nextId(id)?.let { n -> db.episode(n)?.let { items += item(it) } }
+        player.setMediaItems(items, 0, start)
+        player.setPlaybackSpeed(db.setting("speed").toFloatOrNull() ?: 1f)
+        player.prepare()
+        player.play()
+        errorRetries = 0
+        lastGoodPos = start
+        remember()
+        AppLog.i("play #$id '${ep.title}' / '${ep.podcastTitle}' from ${start / 1000}s ctx=$context url=${ep.audioUrl}")
+    }
+
+    fun skipToNext() {
+        val cur = currentId ?: return
+        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+        else { finished(cur); player.stop(); player.clearMediaItems(); currentId = null; remember() }
+    }
+
+    fun setSpeed(s: Float) {
+        val v = s.coerceIn(0.5f, 3f)
+        db.setSetting("speed", "%.1f".format(java.util.Locale.US, v))
+        player.setPlaybackSpeed(v)
+    }
+
+    /** Call after Up Next / playlists / auto-play setting change so the queued next item is right. */
+    fun refreshNext() {
+        val cur = currentId ?: return
+        val idx = player.currentMediaItemIndex
+        if (player.mediaItemCount > idx + 1) player.removeMediaItems(idx + 1, player.mediaItemCount)
+        nextId(cur)?.let { n -> db.episode(n)?.let { player.addMediaItem(item(it)) } }
+    }
+
+    // ================= rules =================
+    private fun item(ep: Episode) = MediaItem.Builder()
+        .setMediaId(ep.id.toString())
+        .setUri(ep.audioUrl)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(ep.title).setArtist(ep.podcastTitle)
+            .setAlbumTitle(ep.podcastTitle).build())
+        .build()
+
+    private fun nextId(cur: Long): Long? {
+        if (db.setting("autoplay") != "1") return null
+        val ctx = contextPlaylist
+        if (ctx != null && ctx != Db.UP_NEXT) {
+            db.nextInPlaylist(ctx, cur)?.let { return it }
+        }
+        var n = db.nextInPlaylist(Db.UP_NEXT, cur)
+        if (n == cur) n = db.nextInPlaylist(Db.UP_NEXT, cur)
+        return n?.takeIf { it != cur }
+    }
+
+    private fun finished(id: Long) {
+        db.setPlayed(id, true)
+        if (db.setting("remove_played") == "1") db.removeFromPlaylist(Db.UP_NEXT, id)
+    }
+
+    private fun remember() {
+        db.setSetting("last_episode", currentId?.toString() ?: "")
+        db.setSetting("last_context", contextPlaylist?.toString() ?: "")
+    }
+
+    private fun restoreLast() {
+        val id = db.setting("last_episode").toLongOrNull() ?: return
+        val ep = db.episode(id) ?: return
+        currentId = id
+        contextPlaylist = db.setting("last_context").toLongOrNull()
+        player.setMediaItems(listOf(item(ep)), 0, ep.positionMs)
+        player.setPlaybackSpeed(db.setting("speed").toFloatOrNull() ?: 1f)
+        player.prepare() // ready but paused; the notification/headset "play" resumes it
+        refreshNext()
+    }
+
+    private fun savePosition() {
+        val id = currentId ?: return
+        if (!::player.isInitialized || player.mediaItemCount == 0) return
+        if (player.currentMediaItem?.mediaId != id.toString()) return
+        val pos = player.currentPosition
+        val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        if (dur > 0 && pos > dur * 0.95) finished(id) else if (pos > 0) db.savePosition(id, pos, dur)
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            beats++
+            if (player.isPlaying) {
+                savePosition()
+                val pos = player.currentPosition
+                if (pos > lastGoodPos + 30_000) errorRetries = 0
+                lastGoodPos = pos
+            }
+            if (beats % 6 == 0 && (player.playWhenReady || player.isPlaying)) {
+                AppLog.i("heartbeat #$currentId pos=${player.currentPosition / 1000}s buf=${player.bufferedPosition / 1000}s " +
+                        "state=${stateName(player.playbackState)} playing=${player.isPlaying} " +
+                        "suppressed=${player.playbackSuppressionReason}" +
+                        if (beats % 60 == 0) " | ${AppLog.deviceState(this@PlaybackService)}" else "")
+            }
+            handler.postDelayed(this, 10_000)
+        }
+    }
+
+    // ================= player events =================
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        val newId = mediaItem?.mediaId?.toLongOrNull() ?: return
+        val prev = currentId
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+            AppLog.i("advance #$prev -> #$newId (${if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) "ended" else "skipped"})")
+            if (prev != null && prev != newId) finished(prev)
+            currentId = newId
+            val ctx = contextPlaylist
+            if (ctx != null && !db.contains(ctx, newId)) contextPlaylist = null
+            val idx = player.currentMediaItemIndex
+            if (idx > 0) player.removeMediaItems(0, idx)
+            refreshNext()
+            errorRetries = 0
+            lastGoodPos = 0
+            remember()
+        }
+    }
+
+    override fun onPlaybackStateChanged(state: Int) {
+        AppLog.i("state ${stateName(state)} #$currentId pos=${player.currentPosition / 1000}s")
+        if (state == Player.STATE_ENDED) {
+            currentId?.let { finished(it) }
+            AppLog.i("queue finished")
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        AppLog.i("isPlaying=$isPlaying pos=${player.currentPosition / 1000}s")
+        if (!isPlaying) savePosition()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        val why = when (reason) {
+            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> "user"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "audio focus lost (call/other app)"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "headphones unplugged/disconnected"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM -> "end of item"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "remote"
+            else -> "reason $reason"
+        }
+        AppLog.i("playWhenReady=$playWhenReady ($why)")
+    }
+
+    override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+        if (reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) AppLog.w("playback suppressed: reason $reason")
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        AppLog.e("player error ${error.errorCodeName} at ${player.currentPosition / 1000}s", error)
+        if (errorRetries >= 10) {
+            AppLog.e("giving up on #$currentId after $errorRetries retries; skipping")
+            errorRetries = 0
+            if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.play() }
+            return
+        }
+        errorRetries++
+        val delay = minOf(60_000L, 3_000L * (1L shl (errorRetries - 1)))
+        AppLog.w("retry $errorRetries in ${delay / 1000}s")
+        handler.postDelayed({
+            if (player.playbackState == Player.STATE_IDLE) { player.prepare(); player.play() }
+        }, delay)
+    }
+
+    private fun stateName(s: Int) = when (s) {
+        Player.STATE_IDLE -> "IDLE"; Player.STATE_BUFFERING -> "BUFFERING"
+        Player.STATE_READY -> "READY"; Player.STATE_ENDED -> "ENDED"; else -> "?$s"
+    }
+}
