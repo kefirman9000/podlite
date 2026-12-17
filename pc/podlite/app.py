@@ -348,10 +348,35 @@ class App:
         bar.columnconfigure(2, weight=1, uniform="side")
 
         nowf = ttk.Frame(bar, style="Bar.TFrame")
-        nowf.grid(row=0, column=0, sticky="w")
+        nowf.grid(row=0, column=0, sticky="sw")
+        self.nowf = nowf
+        # video lives here (bottom-left, above the title); hidden for audio
+        self.video_box = tk.Frame(nowf, bg="#000000", width=288, height=162, highlightthickness=0, bd=0)
+        self.video_box.pack_propagate(False)
+        self.video_surface = tk.Frame(self.video_box, bg="#000000", highlightthickness=0, bd=0)
+        self.video_surface.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self.video_surface.bind("<Configure>", lambda e: self._fit_video_child())
+        # hover tools: a slim row just above the video (native widgets can't sit on top of mpv's surface)
+        self.video_tools = tk.Frame(nowf, bg=P)
+        self.tool_labels = []
+        for label, cmd, tip in (("⧉ PiP", self.toggle_pip, ""), ("⤢ Bigger", self.toggle_video_size, ""),
+                                ("⛶ Full screen", self._video_fullscreen, ""), ("✕ Hide", self.hide_video, "")):
+            b = tk.Label(self.video_tools, text=label, bg=P, fg=P, font=self.f_small, padx=6, pady=1, cursor="hand2")
+            b.bind("<Button-1>", lambda e, c=cmd: c())
+            b.bind("<Enter>", lambda e, w=b: w.configure(fg=self.ACCENT))
+            b.bind("<Leave>", lambda e, w=b: w.configure(fg=self.TEXT if self._tools_hot else P))
+            b.pack(side="left")
+            self.tool_labels.append(b)
+        self._tools_hot = False
+        self._tools_mouse = False
+        self.video_tools.bind("<Enter>", lambda e: setattr(self, "_tools_mouse", True))
+        self.video_tools.bind("<Leave>", lambda e: setattr(self, "_tools_mouse", False))
+        self.video_shown = False
+        self.video_big = False
         self.now_title = tk.StringVar(value="Nothing playing")
         self.now_sub = tk.StringVar(value="Pick an episode")
-        ttk.Label(nowf, textvariable=self.now_title, style="NowTitle.TLabel", width=30).pack(anchor="w")
+        self.title_lbl = ttk.Label(nowf, textvariable=self.now_title, style="NowTitle.TLabel", width=30)
+        self.title_lbl.pack(anchor="w")
         ttk.Label(nowf, textvariable=self.now_sub, style="BarSub.TLabel", width=34).pack(anchor="w")
 
         mid = ttk.Frame(bar, style="Bar.TFrame")
@@ -383,8 +408,7 @@ class App:
                                     text="Video" if self.db.get("video") != "0" else "Audio only")
         self.video_btn.pack(side="left", padx=(0, 6))
         self.pip_on = False
-        self.pip_btn = ttk.Button(rt, text="PiP", style="Chip.TButton", command=self.toggle_pip)
-        self.pip_btn.pack(side="left", padx=(0, 12))
+        ttk.Frame(rt, style="Bar.TFrame", width=6).pack(side="left")
         ttk.Label(rt, text="🔈", style="BarSub.TLabel").pack(side="left")
         self.vol = SlimBar(rt, self.SOFT, self.TRACK, P, knob=self.SOFT, width=90, maximum=130,
                            on_drag=lambda v: self.player.set_volume(v),
@@ -472,6 +496,14 @@ class App:
 
     def _rebuild(self):
         view = self.view
+        if self.pip_on:
+            self.toggle_pip()
+        self.pb.save_position()
+        resume = (self.pb.current, self.pb.radio, self.pb.status.get("pos"), self.pb.status.get("paused"))
+        try:
+            self.player.shutdown()
+        except Exception:
+            pass
         for w in self.root.winfo_children():
             w.destroy()
         self.viz = None
@@ -484,6 +516,17 @@ class App:
             self.select_nav(view)
         elif view:
             self.refresh_view()
+        self.video_shown = False
+        self.start_player()
+        cur, rad, pos, paused = resume
+        if self.viz:
+            self.player.set_viz(True)
+        if cur:
+            self.pb.play(cur["id"], self.pb.context)
+            if paused:
+                self.root.after(600, lambda: self.player.set_pause(True))
+        elif rad:
+            self.pb.play_station(rad)
         self._after_track_change()
         if self.pb.radio and not self.pb.current:
             self.now_title.set(self.pb.radio["name"])
@@ -755,7 +798,8 @@ class App:
     # ================= player =================
     def start_player(self):
         try:
-            p = Player(self.db.get("mpv_path"),
+            self.root.update_idletasks()
+            p = Player(self.db.get("mpv_path"), wid=self.video_surface.winfo_id(),
                        on_status=lambda st: self.ui_q.put((self._on_status, (st,))),
                        on_finished=lambda: self.ui_q.put((self._on_finished, ())),
                        on_error=lambda m: self.ui_q.put((self._on_play_error, (m,))),
@@ -784,6 +828,7 @@ class App:
 
     def _on_status(self, st):
         self.pb.on_status(st)
+        self._update_video(st)
         playing = not st.get("idle") and not st.get("paused")
         self.keepawake.set(playing and self.pb.current is not None)
         self.play_btn.set_playing(playing)
@@ -877,12 +922,94 @@ class App:
         self.video_btn.configure(text="Video" if on else "Audio only")
         self.player.set_video(on)
 
-    def toggle_pip(self):
-        if self.db.get("video") == "0":
+    # ---------- embedded video ----------
+    def _update_video(self, st):
+        want = bool(st.get("video")) and self.db.get("video") != "0"
+        if want != self.video_shown:
+            self.video_shown = want
+            if self.pip_on and not want:
+                self.toggle_pip()
+            if not self.pip_on:
+                self._dock_video(want)
+        hot = want and not self.pip_on and (getattr(self.player, "hover", False) or self._tools_mouse)
+        if hot != self._tools_hot:
+            self._tools_hot = hot
+            for b in self.tool_labels:
+                b.configure(fg=self.TEXT if hot else self.PANEL)
+
+    def _dock_video(self, show):
+        if show:
+            self.video_tools.pack(anchor="w", before=self.title_lbl)
+            self.video_box.pack(anchor="w", pady=(0, 8), before=self.title_lbl)
+        else:
+            self.video_tools.pack_forget()
+            self.video_box.pack_forget()
+
+    def _raise_native(self, w):
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            hwnd = w.winfo_id()
+            ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)  # HWND_TOP
+        except Exception:
+            pass
+
+    def _fit_video_child(self):
+        """Keep mpv's embedded window the size of our video area (Windows doesn't do this by itself)."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            u = ctypes.windll.user32
+            child = u.GetWindow(self.video_surface.winfo_id(), 5)  # GW_CHILD
+            if child:
+                u.MoveWindow(child, 0, 0, self.video_surface.winfo_width(), self.video_surface.winfo_height(), True)
+        except Exception:
+            pass
+
+    def toggle_video_size(self):
+        self.video_big = not self.video_big
+        if not self.pip_on:
+            w, h = (480, 270) if self.video_big else (288, 162)
+            self.video_box.configure(width=w, height=h)
+
+    def _video_fullscreen(self):
+        if self.pip_on:
+            self.toggle_pip()
+        self.player.toggle_fullscreen()
+
+    def hide_video(self):
+        """Stop showing (and decoding) video; audio keeps playing."""
+        if self.db.get("video") != "0":
             self.toggle_video()
-        self.pip_on = not self.pip_on
-        self.player.set_pip(self.pip_on)
-        self.set_status("Picture-in-picture on (small, always on top)" if self.pip_on else "Picture-in-picture off")
+
+    def toggle_pip(self):
+        """Pop the video out into a small always-on-top window (and dock it back)."""
+        if not self.video_shown and not self.pip_on:
+            if self.db.get("video") == "0":
+                self.toggle_video()
+            self.set_status("PiP shows when an episode has video")
+            return
+        tkc = self.root.tk.call
+        if not self.pip_on:
+            self.pip_on = True
+            self._dock_video(False)
+            tkc("wm", "manage", self.video_box)
+            tkc("wm", "title", self.video_box, "PodLite video")
+            tkc("wm", "attributes", self.video_box, "-topmost", 1)
+            tkc("wm", "protocol", self.video_box, "WM_DELETE_WINDOW", self.root.register(self.toggle_pip))
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            tkc("wm", "geometry", self.video_box, f"480x270+{sw - 520}+{sh - 360}")
+            self.video_box.configure(width=480, height=270)
+        else:
+            self.pip_on = False
+            tkc("wm", "forget", self.video_box)
+            w, h = (480, 270) if self.video_big else (288, 162)
+            self.video_box.configure(width=w, height=h)
+            if self.video_shown:
+                self._dock_video(True)
+        self.root.after(150, self._fit_video_child)
 
     def pb_speed(self, d):
         s = self.pb.set_speed(float(self.db.get("speed") or 1) + d)

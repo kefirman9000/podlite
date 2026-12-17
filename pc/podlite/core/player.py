@@ -105,12 +105,15 @@ class _Conn:
 class Player:
     POLL = 0.5
 
-    def __init__(self, mpv_path="", on_status=None, on_finished=None, on_error=None, on_died=None, log=None):
+    def __init__(self, mpv_path="", on_status=None, on_finished=None, on_error=None, on_died=None, log=None,
+                 wid=None):
         self.mpv_path = mpv_path
         self.on_status = on_status or (lambda st: None)
         self.on_finished = on_finished or (lambda: None)
         self.on_error = on_error or (lambda msg: None)
         self.on_died = on_died or (lambda msg: None)
+        self.wid = wid               # native window id to draw video into (embedded video)
+        self.hover = False
         self.log = log
         self.proc = None
         self.conn = None
@@ -137,14 +140,18 @@ class Player:
         conf = os.path.join(tempfile.gettempdir(), "podlite-mpv-input.conf")
         with open(conf, "w") as f:
             # closing the video window (or q) just hides video; audio keeps playing
-            f.write("CLOSE_WIN set vid no\nq set vid no\nQ set vid no\np cycle ontop\n")
+            f.write("CLOSE_WIN set vid no\nq set vid no\nQ set vid no\np cycle ontop\nMBTN_LEFT_DBL ignore\n")
         args = [exe, "--idle=yes", "--vid=no", "--force-window=no", "--no-terminal",
                 "--input-conf=" + conf, "--title=PodLite video", "--autofit-larger=60%x60%",
-                "--keepaspect-window=yes", "--hwdec=auto-safe",
+                "--keepaspect-window=yes", "--hwdec=auto-safe", "--cursor-autohide=900",
+                "--osc=yes", "--script-opts=osc-layout=bottombar,osc-hidetimeout=900,osc-fadeduration=150,"
+                             "osc-scalewindowed=1.25,osc-vidscale=no,osc-deadzonesize=0,osc-minmousemove=1",
                 "--keep-open=no", "--audio-display=no", "--cache=yes", "--demuxer-max-bytes=32MiB",
                 "--input-ipc-server=" + ipc, "--msg-level=all=no", "--ytdl=no",
                 "--network-timeout=30",
                 "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=30"]
+        if self.wid:
+            args.append(f"--wid={int(self.wid)}")
         args += os.environ.get("PODLITE_MPV_ARGS", "").split()  # e.g. "--ao=null" for testing
         flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -195,9 +202,8 @@ class Player:
     def set_video(self, on):
         self.cmds.put(("cmd", ["set_property", "vid", "auto" if on else "no"]))
 
-    def set_pip(self, on):
-        self.cmds.put(("cmd", ["set_property", "ontop", bool(on)]))
-        self.cmds.put(("cmd", ["set_property", "window-scale", 0.35 if on else 1.0]))
+    def toggle_fullscreen(self):
+        self.cmds.put(("cmd", ["cycle", "fullscreen"]))
 
     def toggle_pause(self):
         self.cmds.put(("cmd", ["cycle", "pause"]))
@@ -283,10 +289,11 @@ class Player:
     def _loop(self):
         last_poll = 0.0
         last_level = 0.0
+        last_hover = 0.0
         while not self.stopping:
             try:
                 try:
-                    kind, arg = self.cmds.get(timeout=0.06 if self.viz_on else 0.1)
+                    kind, arg = self.cmds.get(timeout=0.06 if (self.viz_on or self.status.get("video")) else 0.1)
                 except queue.Empty:
                     kind = None
                 if kind == "quit":
@@ -310,6 +317,10 @@ class Player:
                 elif kind == "cmd":
                     self._request(arg)
                 now = time.time()
+                if self.status.get("video") and now - last_hover >= 0.15:
+                    last_hover = now
+                    mp = self._get("mouse-pos", None)
+                    self.hover = bool(mp.get("hover")) if isinstance(mp, dict) else False
                 if self.viz_on and now - last_level >= 0.06 and not self.status.get("idle", True) \
                         and not self.status.get("paused", True):
                     last_level = now
