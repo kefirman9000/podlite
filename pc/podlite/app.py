@@ -427,6 +427,7 @@ class App:
         self.tree.tag_configure("played", foreground=self.SUB)
         self.tree.tag_configure("now", foreground=self.ACCENT, font=self.f_bold)
         self.tree.tag_configure("following", foreground=self.SUB)
+        self.tree.tag_configure("odd", background=self.STRIPE)
         self.tree.bind("<Button-1>", self._tree_click)
         self.tree.bind("<Double-1>", lambda e: None if self.tree.identify_column(e.x) == "#4" else self.activate())
         self.tree.bind("<Return>", lambda e: self.activate())
@@ -575,6 +576,7 @@ class App:
         self.TRACK = "#1e0909" if night else "#3a3a3a"     # slider tracks
         self.HINT = self.SUB if night else "#6f6f6f"
         self.HOVER = "#1a0808" if night else "#2e2e2e"
+        self.STRIPE = "#0a0404" if night else "#%02x%02x%02x" % _mix(_hex(self.BG), (255, 255, 255), 0.045)
         self.ACCENT_HI = "#%02x%02x%02x" % _mix(_hex(self.ACCENT), (255, 255, 255), 0.35)
         family = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
         self.f_norm = (family, 10)
@@ -1053,6 +1055,8 @@ class App:
             iid = f"e{e['id']}"
             if self.tree.exists(iid):
                 continue
+            if len(self.rows) % 2:
+                tags = tags + ("odd",)
             self.tree.insert("", "end", iid, text=e["title"], tags=tags,
                              values=(e["podcast_title"] if show_podcast else "", fmt_date(e["pub_ts"]),
                                      fmt_time(e["duration"]) if e["duration"] else "", state))
@@ -1070,7 +1074,7 @@ class App:
             info = (r.get(info_key) or "") if info_key else (f"{r.get('episodes')} eps" if r.get("episodes") else "")
             mark = "✓" if r["feed_url"] in feeds_followed else "+"
             self.tree.insert("", "end", iid, text=f"{i + 1}.  {r['title']}", values=(r["author"], r["genre"], info, mark),
-                             tags=("following",) if mark == "✓" else ("follow",))
+                             tags=(("following",) if mark == "✓" else ("follow",)) + (("odd",) if i % 2 else ()))
             self.rows[iid] = r
 
     def _update_follow_marks(self):
@@ -1079,7 +1083,8 @@ class App:
             if iid.startswith("d") and self.tree.exists(iid):
                 on = r["feed_url"] in feeds_followed
                 self.tree.set(iid, "follow", "✓" if on else "+")
-                self.tree.item(iid, tags=("following",) if on else ("follow",))
+                odd = ("odd",) if "odd" in self.tree.item(iid, "tags") else ()
+                self.tree.item(iid, tags=(("following",) if on else ("follow",)) + odd)
 
     def _tree_click(self, e):
         """Clicking the +/✓ cell follows or unfollows."""
@@ -1263,7 +1268,7 @@ class App:
             q = " ".join(x for x in (st["codec"], f"{st['bitrate']}k" if st["bitrate"] else "") if x)
             self.tree.insert("", "end", iid, text=("▶  " if st["uuid"] == playing else "") + st["name"],
                              values=(st["tags"], st["country"], q, "★" if st["uuid"] in favs else "☆"),
-                             tags=("now",) if st["uuid"] == playing else ())
+                             tags=(("now",) if st["uuid"] == playing else ()) + (("odd",) if i % 2 else ()))
             self.rows[iid] = st
         if not stations:
             self._set_detail("Pick a genre, or type in the search box and press Enter to find stations.")

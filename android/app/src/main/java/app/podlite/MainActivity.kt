@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private var textC = Color.parseColor("#E6E6E6")
     private var subC = Color.parseColor("#8C8C8C")
     private var divC = Color.parseColor("#262626")
+    private var stripeC = Color.parseColor("#1A1A1A")
     private var accent = Color.parseColor("#39FF14")
     private var nightOwl = false
 
@@ -68,6 +69,7 @@ class MainActivity : Activity() {
         nightOwl = db.setting("night_owl") == "1"
         if (nightOwl) {
             bgC = Color.BLACK; barC = Color.parseColor("#080303"); divC = Color.parseColor("#160606")
+            stripeC = Color.parseColor("#0A0404")
             textC = Color.parseColor("#A33A3A"); subC = Color.parseColor("#5E2121"); accent = Color.parseColor("#C02A2A")
         } else {
             accent = try { Color.parseColor(db.setting("accent")) } catch (e: Exception) { Color.parseColor("#39FF14") }
@@ -148,6 +150,7 @@ class MainActivity : Activity() {
                 addView(TextView(context).apply { textSize = 13f; setTextColor(subC); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
             }
             val r = rows[p]
+            v.setBackgroundColor(if (p % 2 == 1) stripeC else Color.TRANSPARENT)
             val line = v.getChildAt(0) as LinearLayout
             (line.getChildAt(0) as TextView).apply {
                 text = r.title
