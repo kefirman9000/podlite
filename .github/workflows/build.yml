@@ -43,6 +43,24 @@ jobs:
           "BUILD = ${{ github.run_number }}" | Out-File -Encoding ascii podlite/_build.py
           python -m pip install pyinstaller
           python -m PyInstaller --noconfirm --windowed --name PodLite run.py
+      - name: Bundle mpv (audio engine)
+        working-directory: pc
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $h = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "podlite-ci" }
+          $rel = Invoke-RestMethod -Headers $h https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "no mpv build found" }
+          Write-Host "Bundling $($asset.name)"
+          Invoke-WebRequest -Headers $h -Uri $asset.browser_download_url -OutFile mpv.7z
+          7z x mpv.7z -ompv-extract -y | Out-Null
+          Copy-Item mpv-extract/mpv.exe dist/PodLite/
+          Get-ChildItem mpv-extract -Filter *.dll | Copy-Item -Destination dist/PodLite/
+          if (-not (Test-Path dist/PodLite/mpv.exe)) { throw "mpv.exe missing" }
+      - name: Zip
+        working-directory: pc
+        run: |
           Compress-Archive -Path dist/PodLite -DestinationPath ../PodLite-windows-${{ github.run_number }}.zip
       - uses: actions/upload-artifact@v4
         with:

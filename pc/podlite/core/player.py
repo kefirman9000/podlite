@@ -18,21 +18,49 @@ import time
 import uuid
 
 
+def _windows_path_dirs():
+    """PATH as currently saved in the registry (a winget install updates it, but running apps don't see it)."""
+    dirs = []
+    try:
+        import winreg
+        for root, key in ((winreg.HKEY_CURRENT_USER, r"Environment"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+            try:
+                with winreg.OpenKey(root, key) as k:
+                    val, _ = winreg.QueryValueEx(k, "Path")
+                    dirs += [os.path.expandvars(d) for d in val.split(";") if d]
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    return dirs
+
+
 def find_mpv(configured=""):
+    """Bundled copy first, then every common install location (winget, scoop, choco, installers, PATH)."""
+    import glob
     cands = []
     if configured:
         cands.append(configured)
     here = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0]))
     exe = "mpv.exe" if os.name == "nt" else "mpv"
-    cands += [os.path.join(here, exe), os.path.join(here, "mpv", exe)]
+    cands += [os.path.join(here, exe), os.path.join(here, "mpv", exe), os.path.join(here, "_internal", exe)]
     w = shutil.which("mpv")
     if w:
         cands.append(w)
     if os.name == "nt":
-        for base in (os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", ""),
-                     os.path.expanduser("~\\scoop\\apps\\mpv\\current")):
-            if base:
-                cands += [os.path.join(base, "mpv", exe), os.path.join(base, exe)]
+        env = os.environ.get
+        local, pf, pf86 = env("LOCALAPPDATA", ""), env("ProgramFiles", ""), env("ProgramFiles(x86)", "")
+        home = os.path.expanduser("~")
+        cands += [os.path.join(local, "Microsoft", "WinGet", "Links", exe),
+                  os.path.join(pf, "MPV Player", exe), os.path.join(pf, "mpv", exe), os.path.join(pf86, "mpv", exe),
+                  os.path.join(local, "Programs", "mpv", exe), os.path.join(local, "mpv", exe),
+                  os.path.join(home, "scoop", "shims", exe), os.path.join(home, "scoop", "apps", "mpv", "current", exe),
+                  os.path.join(env("ChocolateyInstall", r"C:\ProgramData\chocolatey"), "bin", exe),
+                  os.path.join(pf, "mpv.net", exe)]
+        cands += [os.path.join(d, exe) for d in _windows_path_dirs()]
+        cands += sorted(glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages", "*mpv*", "**", exe),
+                                  recursive=True))
     for c in cands:
         if c and os.path.isfile(c):
             return c
@@ -100,9 +128,7 @@ class Player:
     def start(self):
         exe = find_mpv(self.mpv_path)
         if not exe:
-            raise FileNotFoundError(
-                "mpv was not found. Put mpv.exe next to PodLite, install it (e.g. 'winget install mpv' "
-                "or 'scoop install mpv'), or set its path in Settings.")
+            raise FileNotFoundError("mpv (the audio engine) was not found.")
         name = "podlite-" + uuid.uuid4().hex[:10]
         if os.name == "nt":
             ipc = r"\\.\pipe" + "\\" + name

@@ -759,8 +759,20 @@ class App:
         except Exception as e:
             self.log.error("player start failed: %r", e)
             self.player = NullPlayer()
-            self.root.after(300, lambda: messagebox.showwarning("Audio player not found", str(e)))
+            self.pb.player = self.player
+            self.root.after(300, lambda: self._mpv_missing(str(e)))
+            return
         self.pb.player = self.player
+
+    def _mpv_missing(self, err):
+        if messagebox.askyesno(
+                "Audio engine needed",
+                f"{err}\n\nThe Windows download from GitHub Releases already includes mpv.exe in the PodLite folder. "
+                "If you installed mpv yourself, choose Yes to locate mpv.exe.\n\nLocate mpv.exe now?"):
+            path = filedialog.askopenfilename(title="Find mpv.exe", filetypes=[("mpv", "mpv.exe mpv"), ("All", "*.*")])
+            if path:
+                self.db.set("mpv_path", path)
+                self.start_player()
 
     def _on_status(self, st):
         self.pb.on_status(st)

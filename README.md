@@ -34,7 +34,7 @@ Usage: tap an episode to play it. Long-press for *Play next*, *Add to Up Next*, 
 
 ## Windows
 Download `PodLite-windows-*.zip` from Releases (it unzips to a `PodLite` folder), or run it from source with Python 3.10+: `cd pc && python run.py`.
-Audio playback needs **mpv**: either `winget install mpv`, or put `mpv.exe` next to `PodLite.exe`. The app keeps the PC from sleeping while audio plays.
+The release zip includes **mpv**, the audio engine, so it works out of the box. When running from source, it finds mpv installed by winget, scoop, choco or an installer, or you can point it to `mpv.exe`. The app keeps the PC from sleeping while audio plays.
 Use *File → Save bug report…* for the same kind of log bundle.
 
 Keys: Space play/pause · ←/→ skip · Ctrl+N next · q add to Up Next · Shift+Q play next · p add to playlist · m mark played · Ctrl+↑/↓ reorder · [ ] speed · F5 refresh.
