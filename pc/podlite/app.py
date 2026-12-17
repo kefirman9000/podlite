@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .core import charts, directory, feeds, opml
+from .core import charts, directory, feeds, opml, updater
 from .core.db import DB, UP_NEXT_ID, default_data_dir
 from .core.diagnostics import VERSION, KeepAwake, make_bug_report, setup_logging
 from .core.playback import Playback
@@ -78,6 +78,8 @@ class App:
         root.after(800, lambda: self.refresh_feeds(stale_only=True))
         root.after(PERIODIC_REFRESH_MS, self._periodic_refresh)
         root.after(5000, self._chart_daily)
+        if time.time() - float(self.db.get("last_update_check") or 0) > 12 * 3600:
+            root.after(4000, lambda: self.check_update(manual=False))
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
     # ================= UI construction =================
@@ -99,9 +101,10 @@ class App:
         m.add_command(label="Quit", command=self.quit)
         menubar.add_cascade(label="File", menu=m)
         h = tk.Menu(menubar, tearoff=False)
+        h.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
         h.add_command(label="Keyboard shortcuts", command=self.show_keys)
         h.add_command(label="About", command=lambda: messagebox.showinfo(
-            "PodLite", f"PodLite {VERSION}\nLightweight podcast player.\nData: {self.data_dir}"))
+            "PodLite", f"PodLite {VERSION} (build {updater.BUILD})\nLightweight podcast player.\nData: {self.data_dir}"))
         menubar.add_cascade(label="Help", menu=h)
         self.root.config(menu=menubar)
 
@@ -146,7 +149,9 @@ class App:
         sb2.pack(side="left", fill="y")
         self.tree.tag_configure("played", foreground="#6a6a6a")
         self.tree.tag_configure("now", foreground=self.ACCENT, font=self.f_bold)
-        self.tree.bind("<Double-1>", lambda e: self.activate())
+        self.tree.tag_configure("following", foreground=self.SUB)
+        self.tree.bind("<Button-1>", self._tree_click)
+        self.tree.bind("<Double-1>", lambda e: None if self.tree.identify_column(e.x) == "#4" else self.activate())
         self.tree.bind("<Return>", lambda e: self.activate())
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
         self.tree.bind("<Button-3>", self._list_menu)
@@ -159,7 +164,7 @@ class App:
 
         # ----- player bar -----
         bar = ttk.Frame(self.root, padding=(12, 8, 12, 10), style="Bar.TFrame")
-        bar.pack(fill="x")
+        bar.pack(side="bottom", fill="x", before=pw)
         self.now_var = tk.StringVar(value="Nothing playing")
         ttk.Label(bar, textvariable=self.now_var, anchor="w", style="Bar.TLabel", font=self.f_bold).pack(fill="x")
         prog = ttk.Frame(bar, style="Bar.TFrame")
@@ -183,6 +188,11 @@ class App:
         ttk.Button(mid, text="Next ›", style="Bar.TButton", command=self.pb_next).pack(side="left", padx=(8, 0))
         right_c = ttk.Frame(row, style="Bar.TFrame")
         right_c.pack(side="right")
+        self.video_btn = ttk.Button(right_c, style="Bar.TButton", command=self.toggle_video,
+                                    text="Video: on" if self.db.get("video") != "0" else "Video: off")
+        self.video_btn.pack(side="left")
+        self.pip_on = False
+        ttk.Button(right_c, text="PiP", style="Bar.TButton", command=self.toggle_pip).pack(side="left", padx=(0, 10))
         ttk.Button(right_c, text="−", width=2, style="Bar.TButton", command=lambda: self.pb_speed(-0.1)).pack(side="left")
         self.speed_var = tk.StringVar(value=f"{float(self.db.get('speed')):.1f}x")
         ttk.Label(right_c, textvariable=self.speed_var, width=5, anchor="center", style="Bar.TLabel").pack(side="left")
@@ -296,6 +306,8 @@ class App:
             "Delete                 Remove from playlist",
             "Ctrl+Up / Ctrl+Down    Reorder playlist",
             "Ctrl+F                 Search",
+            "+ / ✓ column           Follow / unfollow (search, charts, discover)",
+            "In the video window:   p = toggle on-top, q or close = hide video (audio keeps playing)",
             "F5                     Refresh feeds",
         ]))
 
@@ -435,6 +447,19 @@ class App:
         self.pb.next(mark_played=True)
         self._after_track_change()
 
+    def toggle_video(self):
+        on = self.db.get("video") == "0"
+        self.db.set("video", "1" if on else "0")
+        self.video_btn.configure(text="Video: on" if on else "Video: off")
+        self.player.set_video(on)
+
+    def toggle_pip(self):
+        if self.db.get("video") == "0":
+            self.toggle_video()
+        self.pip_on = not self.pip_on
+        self.player.set_pip(self.pip_on)
+        self.set_status("Picture-in-picture on (small, always on top)" if self.pip_on else "Picture-in-picture off")
+
     def pb_speed(self, d):
         s = self.pb.set_speed(float(self.db.get("speed") or 1) + d)
         self.speed_var.set(f"{s:.1f}x")
@@ -522,13 +547,13 @@ class App:
                 self.tree.heading(c, text=t)
                 self.tree.column(c, width=w, stretch=(c == "podcast"))
         else:
-            cols = ("author", "genre", "info")
+            cols = ("author", "genre", "info", "follow")
             self.tree.configure(columns=cols, show="tree headings")
             self.tree.heading("#0", text="Podcast")
             self.tree.column("#0", width=320, stretch=True)
-            for c, t, w in (("author", "By", 180), ("genre", "Genre", 120), ("info", "", 160)):
+            for c, t, w in (("author", "By", 170), ("genre", "Genre", 110), ("info", "", 150), ("follow", "", 44)):
                 self.tree.heading(c, text=t)
-                self.tree.column(c, width=w, stretch=(c == "author"))
+                self.tree.column(c, width=w, stretch=(c == "author"), anchor="center" if c == "follow" else "w")
 
     def refresh_view(self, keep_selection=False):
         v = self.view
@@ -625,10 +650,34 @@ class App:
         feeds_followed, _ = self.db.followed_keys()
         for i, r in enumerate(results):
             iid = f"d{i}"
-            info = "✓ following" if r["feed_url"] in feeds_followed else (r.get(info_key) or "" if info_key else
-                                                                          f"{r.get('episodes') or ''} eps")
-            self.tree.insert("", "end", iid, text=r["title"], values=(r["author"], r["genre"], info))
+            info = (r.get(info_key) or "") if info_key else (f"{r.get('episodes')} eps" if r.get("episodes") else "")
+            mark = "✓" if r["feed_url"] in feeds_followed else "+"
+            self.tree.insert("", "end", iid, text=f"{i + 1}.  {r['title']}", values=(r["author"], r["genre"], info, mark),
+                             tags=("following",) if mark == "✓" else ("follow",))
             self.rows[iid] = r
+
+    def _update_follow_marks(self):
+        feeds_followed, _ = self.db.followed_keys()
+        for iid, r in self.rows.items():
+            if iid.startswith("d") and self.tree.exists(iid):
+                on = r["feed_url"] in feeds_followed
+                self.tree.set(iid, "follow", "✓" if on else "+")
+                self.tree.item(iid, tags=("following",) if on else ("follow",))
+
+    def _tree_click(self, e):
+        """Clicking the +/✓ cell follows or unfollows."""
+        iid = self.tree.identify_row(e.y)
+        if not iid or not iid.startswith("d") or self.tree.identify_column(e.x) != "#4":
+            return None
+        r = self.rows.get(iid)
+        if not r:
+            return None
+        p = self.db.podcast_by_feed(r["feed_url"])
+        if p:
+            self.unfollow(p["id"])
+        else:
+            self.follow(r)
+        return "break"
 
     def _set_detail(self, text):
         self.detail.configure(state="normal")
@@ -661,7 +710,7 @@ class App:
         self.view = "search"
         self.nav.selection_remove(self.nav.selection())
         self.title_var.set(f"Podcasts matching “{term}”")
-        self._toolbar(self._btn("Follow selected", self.follow_selected))
+        self._toolbar()
         self.set_status("Searching…")
         self._show_dir([])
 
@@ -685,8 +734,7 @@ class App:
 
     def show_discover(self, force=False):
         self.title_var.set("Discover — top shows in the genres you follow")
-        self._toolbar(self._btn("Follow selected", self.follow_selected),
-                      self._btn("Refresh suggestions", lambda: self.show_discover(force=True)))
+        self._toolbar(self._btn("Refresh suggestions", lambda: self.show_discover(force=True)))
         if self.suggest_cache is not None and not force:
             self._show_dir(self.suggest_cache, "why")
             return
@@ -716,8 +764,7 @@ class App:
             cb.pack(side="left", padx=(0, 6))
             cb.bind("<<ComboboxSelected>>", lambda e: (self.db.set("chart_genre", self.chart_var.get()),
                                                         self.show_charts()))
-        self._toolbar(combo, self._btn("Follow selected", self.follow_selected),
-                      self._btn("Update now", lambda: self.show_charts(force=True)))
+        self._toolbar(combo, self._btn("Update now", lambda: self.show_charts(force=True)))
         gid = dict((n, g) for g, n in charts.GENRES)[cur]
         country = self.db.get("country")
         res, ts = self.charts.cached(country, gid)
@@ -762,7 +809,7 @@ class App:
         self.view = "search"
         self.nav.selection_remove(self.nav.selection())
         self.title_var.set(f"Shows similar to {p['title']}")
-        self._toolbar(self._btn("Follow selected", self.follow_selected))
+        self._toolbar()
         self._show_dir([])
         feeds_f, ids_f = self.db.followed_keys()
         rows = [dict(p)]
@@ -796,10 +843,9 @@ class App:
                                   r.get("itunes_id", ""), r.get("genres", ""))
         self.log.info("follow %s %s", r.get("title"), r["feed_url"])
         self.set_status(f"Following {r.get('title') or 'feed'}")
-        self.suggest_cache = None
         self.reload_nav(keep=True)
         if self.view in ("search", "disc", "charts"):
-            self.refresh_view()
+            self._update_follow_marks()
         self.refresh_feeds(False, [pid])
 
     def add_feed_url(self):
@@ -815,9 +861,12 @@ class App:
                 self.pb.stop()
                 self.pb.current = None
             self.db.remove_podcast(pid)
-            self.suggest_cache = None
-            self.reload_nav()
-            self.select_nav("new")
+            if self.view in ("search", "disc", "charts"):
+                self.reload_nav(keep=True)
+                self._update_follow_marks()
+            else:
+                self.reload_nav()
+                self.select_nav("new")
 
     def mark_all_played(self, pid):
         self.db.mark_all_played(pid)
@@ -1112,6 +1161,39 @@ class App:
                     pass
                 self.start_player()
         ttk.Button(f, text="Save", command=save).grid(row=20, column=1, sticky="e", pady=(8, 0))
+
+    def check_update(self, manual=False):
+        self.db.set("last_update_check", time.time())
+        if manual:
+            self.set_status("Checking for updates…")
+
+        def done(upd):
+            if not upd:
+                if manual:
+                    self.set_status(f"Up to date (build {updater.BUILD})")
+                return
+            if not updater.can_self_update():
+                if messagebox.askyesno("Update available",
+                                       f"Build {upd['build']} is available. Open the download page?"):
+                    self._open(upd["page"])
+                return
+            if messagebox.askyesno("Update available",
+                                   f"Build {upd['build']} is available (you have {updater.BUILD}).\n"
+                                   "Download and restart now? Your library and positions are kept."):
+                self.set_status("Downloading update…")
+                self.bg(lambda: updater.download_and_stage(upd), self._apply_update,
+                        lambda e: messagebox.showerror("Update failed", str(e)))
+
+        def fail(e):
+            self.log.info("update check failed: %r", e)
+            if manual:
+                self.set_status("Update check failed")
+        self.bg(updater.check, done, fail)
+
+    def _apply_update(self, staged):
+        self.log.info("applying update from %s", staged)
+        updater.launch_swap_and_restart(staged)
+        self.quit()
 
     def quit(self):
         try:

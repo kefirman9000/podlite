@@ -38,13 +38,16 @@ class Playback:
         if ep["played"]:
             self.db.set_played(eid, False)
         speed = float(self.db.get("speed") or 1.0)
-        self.player.load(ep["audio_url"], start=max(0, start - 3), speed=speed)
+        self.player.load(ep["audio_url"], start=max(0, start - 3), speed=speed, video=self.video_on())
         self._last_saved = start
         self.last_pos = start
         self.retries = 0
         self._log("play #%s '%s' / '%s' from %.0fs (context %s) url=%s", eid, ep["title"],
                   ep["podcast_title"], start, context_playlist, ep["audio_url"])
         return ep
+
+    def video_on(self):
+        return self.db.get("video") != "0"
 
     def _log(self, *a):
         if self.log:
@@ -64,7 +67,7 @@ class Playback:
         if self.log:
             self.log.warning("retry %d for #%s at %.0fs", self.retries, self.current["id"], pos)
         speed = float(self.db.get("speed") or 1.0)
-        self.player.load(self.current["audio_url"], start=pos, speed=speed)
+        self.player.load(self.current["audio_url"], start=pos, speed=speed, video=self.video_on())
         return min(60, 5 * 2 ** (self.retries - 1))
 
     def toggle(self):

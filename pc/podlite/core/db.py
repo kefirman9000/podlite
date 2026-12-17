@@ -60,6 +60,7 @@ DEFAULTS = {
     "speed": "1.0",
     "volume": "100",
     "episodes_per_feed": "300",
+    "video": "1",
 }
 
 

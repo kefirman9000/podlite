@@ -11,6 +11,7 @@ import queue
 import shutil
 import socket
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -104,9 +105,14 @@ class Player:
         if os.name == "nt":
             ipc = r"\\.\pipe" + "\\" + name
         else:
-            import tempfile
             ipc = os.path.join(tempfile.gettempdir(), name + ".sock")
-        args = [exe, "--idle=yes", "--no-video", "--vid=no", "--force-window=no", "--no-terminal",
+        conf = os.path.join(tempfile.gettempdir(), "podlite-mpv-input.conf")
+        with open(conf, "w") as f:
+            # closing the video window (or q) just hides video; audio keeps playing
+            f.write("CLOSE_WIN set vid no\nq set vid no\nQ set vid no\np cycle ontop\n")
+        args = [exe, "--idle=yes", "--vid=no", "--force-window=no", "--no-terminal",
+                "--input-conf=" + conf, "--title=PodLite video", "--autofit-larger=60%x60%",
+                "--keepaspect-window=yes", "--hwdec=auto-safe",
                 "--keep-open=no", "--audio-display=no", "--cache=yes", "--demuxer-max-bytes=32MiB",
                 "--input-ipc-server=" + ipc, "--msg-level=all=no", "--ytdl=no",
                 "--network-timeout=30",
@@ -155,8 +161,15 @@ class Player:
                     pass
 
     # ---------- public commands (any thread) ----------
-    def load(self, url, start=0.0, speed=None):
-        self.cmds.put(("load", (url, float(start or 0), speed)))
+    def load(self, url, start=0.0, speed=None, video=False):
+        self.cmds.put(("load", (url, float(start or 0), speed, video)))
+
+    def set_video(self, on):
+        self.cmds.put(("cmd", ["set_property", "vid", "auto" if on else "no"]))
+
+    def set_pip(self, on):
+        self.cmds.put(("cmd", ["set_property", "ontop", bool(on)]))
+        self.cmds.put(("cmd", ["set_property", "window-scale", 0.35 if on else 1.0]))
 
     def toggle_pause(self):
         self.cmds.put(("cmd", ["cycle", "pause"]))
@@ -231,9 +244,10 @@ class Player:
                         pass
                     return
                 if kind == "load":
-                    url, start, speed = arg
+                    url, start, speed, video = arg
                     self.pending_seek = start
                     self.loaded = True
+                    self._request(["set_property", "vid", "auto" if video else "no"])
                     if speed:
                         self._request(["set_property", "speed", float(speed)])
                     self._request(["set_property", "pause", False])
@@ -254,6 +268,7 @@ class Player:
                         "speed": self._get("speed", 1.0) or 1.0,
                         "volume": self._get("volume", 100) or 100,
                         "buffering": bool(self._get("paused-for-cache", False)),
+                        "video": bool(self._get("vo-configured", False)),
                     }
                     self.status = st
                     self.on_status(st)

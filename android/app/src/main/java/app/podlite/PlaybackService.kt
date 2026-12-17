@@ -85,6 +85,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             .setSeekForwardIncrementMs((db.setting("skip_forward").toLongOrNull() ?: 30) * 1000)
             .build()
         player.addListener(this)
+        // Video decoding stays off unless the app is on screen (or in picture-in-picture) — saves battery.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(open).build()

@@ -3,6 +3,11 @@ package app.podlite
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
+import android.util.Rational
+import android.view.SurfaceView
+import android.widget.FrameLayout
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -60,6 +65,13 @@ class MainActivity : Activity() {
     private val pending = mutableListOf<() -> Unit>()
     private var destroyed = false
 
+    private lateinit var tabsScroll: HorizontalScrollView
+    private lateinit var bar: LinearLayout
+    private lateinit var videoFrame: FrameLayout
+    private lateinit var surface: SurfaceView
+    private lateinit var pipBtn: Button
+    private var hasVideo = false
+    private var videoBig = false
     private lateinit var tabs: LinearLayout
     private lateinit var header: LinearLayout
     private lateinit var list: ListView
@@ -77,6 +89,8 @@ class MainActivity : Activity() {
         data class PlaylistS(val id: Long) : Screen()
     }
 
+    private val VIDEO_EXT = Regex("\\.(mp4|m4v|mov|webm|mkv)(\\?|$)", RegexOption.IGNORE_CASE)
+
     private var screen: Screen = Screen.New
     private val backStack = ArrayDeque<Screen>()
     private var searchText = ""
@@ -88,7 +102,8 @@ class MainActivity : Activity() {
 
     // ---------- list rows ----------
     private class Row(val title: String, val sub: String = "", val right: String = "", val bold: Boolean = false,
-                      val dim: Boolean = false, val tap: (() -> Unit)? = null, val long: (() -> Unit)? = null)
+                      val dim: Boolean = false, val tap: (() -> Unit)? = null, val long: (() -> Unit)? = null,
+                      val rightTap: (() -> Unit)? = null)
 
     private var rows: List<Row> = emptyList()
 
@@ -115,7 +130,22 @@ class MainActivity : Activity() {
                 setTextColor(if (r.dim) subC else if (r.bold) accent else textC)
                 setTypeface(null, if (r.bold) Typeface.BOLD else Typeface.NORMAL)
             }
-            (line.getChildAt(1) as TextView).text = r.right
+            (line.getChildAt(1) as TextView).apply {
+                text = r.right
+                val act = r.rightTap
+                if (act != null) {
+                    textSize = 22f
+                    setTextColor(if (r.right == "+") accent else subC)
+                    setPadding(dp(18), 0, dp(4), 0)
+                    setOnClickListener { act() }
+                } else {
+                    textSize = 13f
+                    setTextColor(subC)
+                    setPadding(dp(8), 0, 0, 0)
+                    setOnClickListener(null)
+                    isClickable = false
+                }
+            }
             (v.getChildAt(1) as TextView).apply { text = r.sub; visibility = if (r.sub.isEmpty()) View.GONE else View.VISIBLE }
             return v
         }
@@ -137,6 +167,124 @@ class MainActivity : Activity() {
         val cc = db.setting("country")
         App.bg.execute { val n = charts.refreshAllStale(cc); if (n > 0) AppLog.i("daily charts updated: $n") }
         ui.post(updater)
+        if (System.currentTimeMillis() - (db.setting("last_update_check").toLongOrNull() ?: 0L) > 12 * 3600_000L) {
+            checkUpdate(manual = false)
+        }
+    }
+
+    // ================= updates =================
+    private fun checkUpdate(manual: Boolean) {
+        db.setSetting("last_update_check", System.currentTimeMillis().toString())
+        if (manual) toast("Checking for updates…")
+        App.bg.execute {
+            val u = try { Updater.check(this) } catch (e: Exception) {
+                AppLog.w("update check failed: $e")
+                if (manual) onUi { toast("Update check failed") }
+                return@execute
+            }
+            onUi {
+                if (u == null) { if (manual) toast("You're on the latest build (${Updater.currentBuild(this)})") }
+                else AlertDialog.Builder(this).setTitle("Update available")
+                    .setMessage("Build ${u.build} is out (you have ${Updater.currentBuild(this)}). Download and install it now? " +
+                            "Playback position and your library are kept.")
+                    .setPositiveButton("Update") { _, _ -> installUpdate(u) }
+                    .setNegativeButton("Later", null).show()
+            }
+        }
+    }
+
+    private fun installUpdate(u: Updater.Update) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            toast("Allow PodLite to install updates, then tap Update again")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            pendingUpdate = u
+            return
+        }
+        toast("Downloading build ${u.build}…")
+        bg {
+            val f = Updater.download(this, u)
+            onUi { startActivity(Updater.installIntent(this, f)) }
+        }
+    }
+
+    private var pendingUpdate: Updater.Update? = null
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        applyVideo()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        started = false
+        applyVideo()
+    }
+
+    // ================= video & picture-in-picture =================
+    private fun videoWanted(): Boolean {
+        if (db.setting("video") == "0") return false
+        val pip = Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode
+        return pip || started
+    }
+
+    private var started = false
+
+    /** Decode video only while it can be seen; otherwise play audio only. */
+    private fun applyVideo() {
+        val c = controller ?: return
+        val want = videoWanted()
+        val cur = c.trackSelectionParameters
+        if (cur.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO) == !want) return
+        c.trackSelectionParameters = cur.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !want).build()
+        AppLog.i("video decoding ${if (want) "on" else "off"}")
+    }
+
+    private fun aspect(): Rational {
+        val vs = controller?.videoSize
+        val w = vs?.width ?: 16
+        val h = vs?.height ?: 9
+        val r = if (w > 0 && h > 0) w.toFloat() / h else 16f / 9f
+        val clamped = r.coerceIn(0.42f, 2.38f)
+        return Rational((clamped * 1000).toInt(), 1000)
+    }
+
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT < 26 || !hasVideo) return
+        try {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(aspect()).build())
+        } catch (e: Exception) {
+            AppLog.w("PiP failed: $e"); toast("Picture-in-picture not available")
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (hasVideo && controller?.isPlaying == true && db.setting("pip_auto") != "0") enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        val vis = if (inPip) View.GONE else View.VISIBLE
+        tabsScroll.visibility = vis; header.visibility = vis; list.visibility = vis; bar.visibility = vis
+        layoutVideo()
+        applyVideo()
+    }
+
+    private fun layoutVideo() {
+        val pip = Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode
+        videoFrame.visibility = if (hasVideo || pip) View.VISIBLE else View.GONE
+        val lp = videoFrame.layoutParams as LinearLayout.LayoutParams
+        if (pip || videoBig) {
+            lp.height = 0; lp.weight = 1f
+            list.visibility = if (pip || videoBig) View.GONE else View.VISIBLE
+        } else {
+            val w = resources.displayMetrics.widthPixels
+            lp.height = (w / aspect().toFloat()).toInt().coerceAtMost(resources.displayMetrics.heightPixels / 2)
+            lp.weight = 0f
+            list.visibility = View.VISIBLE
+        }
+        videoFrame.layoutParams = lp
     }
 
     override fun onDestroy() {
@@ -148,6 +296,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        pendingUpdate?.let { u ->
+            if (packageManager.canRequestPackageInstalls()) { pendingUpdate = null; installUpdate(u) }
+        }
         if (screen !is Screen.Charts && screen !is Screen.Discover && screen !is Screen.Search) render()
     }
 
@@ -164,6 +315,8 @@ class MainActivity : Activity() {
         f.addListener({
             try {
                 controller = f.get()
+                controller?.setVideoSurfaceView(surface)
+                applyVideo()
                 pending.forEach { it() }
                 pending.clear()
             } catch (e: Exception) {
@@ -198,13 +351,24 @@ class MainActivity : Activity() {
         root.fitsSystemWindows = true
 
         tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(4), dp(4), dp(4), 0) }
-        root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) })
+        tabsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) }
+        root.addView(tabsScroll)
 
         header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), 0, dp(6), 0)
         }
         root.addView(header)
+
+        surface = SurfaceView(this)
+        videoFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+            setOnClickListener { videoBig = !videoBig; layoutVideo() }
+        }
+        root.addView(videoFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(200)))
 
         list = ListView(this).apply {
             adapter = this@MainActivity.adapter
@@ -215,7 +379,7 @@ class MainActivity : Activity() {
         }
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val bar = LinearLayout(this).apply {
+        bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(barC); setPadding(dp(10), dp(6), dp(10), dp(4))
         }
         nowText = TextView(this).apply {
@@ -252,6 +416,8 @@ class MainActivity : Activity() {
         ctl.addView(btn("Next") { withService { it.skipToNext(); render() } })
         speedBtn = btn(db.setting("speed") + "x") { pickSpeed() }
         ctl.addView(speedBtn)
+        pipBtn = btn("PiP") { enterPip() }.apply { visibility = View.GONE }
+        ctl.addView(pipBtn)
         bar.addView(ctl)
         root.addView(bar)
         setContentView(root)
@@ -385,7 +551,8 @@ class MainActivity : Activity() {
                 else -> ""
             }
             val sub = listOfNotNull(if (showPodcast) e.podcastTitle else null, fmtDate(e.pubTs).ifEmpty { null },
-                if (e.duration > 0) fmtTime(e.duration) else null).joinToString(" · ")
+                if (e.duration > 0) fmtTime(e.duration) else null,
+                if (VIDEO_EXT.containsMatchIn(e.audioUrl)) "video" else null).joinToString(" · ")
             Row(e.title, sub, state, bold = e.id == cur, dim = e.played && e.id != cur,
                 tap = { play(e.id, playlist?.takeIf { it != Db.UP_NEXT }) },
                 long = { episodeMenu(e, playlist) })
@@ -398,7 +565,13 @@ class MainActivity : Activity() {
             val following = d.feedUrl in followed
             Row("${i + 1}. ${d.title}", listOf(d.author, if (whyCol && d.why.isNotEmpty()) d.why else d.genre)
                 .filter { it.isNotEmpty() }.joinToString(" · "),
-                if (following) "✓" else "+", dim = following, tap = { dirDialog(d) }, long = { dirDialog(d) })
+                if (following) "✓" else "+", tap = { dirDialog(d) }, long = { dirDialog(d) },
+                rightTap = {
+                    if (!following) follow(d)
+                    else db.podcastByFeed(d.feedUrl)?.let { p ->
+                        confirm("Unfollow ${p.title}?") { db.removePodcast(p.id); rerenderDir() }
+                    }
+                })
         }
     }
 
@@ -612,10 +785,19 @@ class MainActivity : Activity() {
     private fun follow(d: DirItem) {
         val id = db.addPodcast(d.feedUrl, d.title, d.author, d.itunesId, d.genres)
         AppLog.i("follow ${d.title} ${d.feedUrl}")
-        discoverCache = null
         toast("Following ${d.title.ifEmpty { "feed" }}")
         refreshFeeds(false, listOf(id))
-        render()
+        rerenderDir()
+    }
+
+    /** Redraw the current list keeping scroll, without refetching (updates +/✓). */
+    private fun rerenderDir() {
+        when (screen) {
+            Screen.Charts -> charts.cached(db.setting("country"), chartGenre)?.let { setRows(dirRows(it.first, false)) }
+            Screen.Discover -> discoverCache?.let { setRows(dirRows(it, true)) }
+            Screen.Search -> searchResults?.let { setRows(dirRows(it, false)) } ?: render()
+            else -> render()
+        }
     }
 
     private fun addFeedUrl() = askText("Add feed by URL", hintText = "https://…") { url ->
@@ -649,6 +831,13 @@ class MainActivity : Activity() {
             "Store country: ${db.setting("country")}" to { askText("Country code (us, gb, ca…)", db.setting("country")) {
                 db.setSetting("country", it.lowercase().take(2)); discoverCache = null } },
             "Background playback: ${if (battOk) "unrestricted ✓" else "RESTRICTED — tap to fix"}" to { askBattery(force = true) },
+            "Video: ${if (db.setting("video") != "0") "ON" else "OFF (audio only)"}" to {
+                db.setSetting("video", if (db.setting("video") != "0") "0" else "1"); applyVideo()
+            },
+            "Auto picture-in-picture: ${if (db.setting("pip_auto") != "0") "ON" else "OFF"}" to {
+                db.setSetting("pip_auto", if (db.setting("pip_auto") != "0") "0" else "1")
+            },
+            "Check for updates (build ${Updater.currentBuild(this)})" to { checkUpdate(manual = true) },
             "Save bug report…" to { bugReport() },
         ))
     }
@@ -735,6 +924,13 @@ class MainActivity : Activity() {
                 val md = c.mediaMetadata
                 nowText.text = if (c.mediaItemCount == 0) "Nothing playing" else "${md.artist ?: ""} — ${md.title ?: ""}" +
                         if (c.playbackState == androidx.media3.common.Player.STATE_BUFFERING && c.playWhenReady) "  (buffering…)" else ""
+                val v = c.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) && c.videoSize.width > 0
+                if (v != hasVideo) {
+                    hasVideo = v
+                    if (!v) videoBig = false
+                    pipBtn.visibility = if (v && Build.VERSION.SDK_INT >= 26) View.VISIBLE else View.GONE
+                    layoutVideo()
+                }
                 val id = PlaybackService.instance?.currentId
                 if (id != lastShownId) {
                     lastShownId = id
