@@ -29,8 +29,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "podlite.db",
         fun get(ctx: Context): Db = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
 
         val DEFAULTS = mapOf(
-            "country" to "us", "autoplay" to "1", "remove_played" to "1", "skip_back" to "15",
+            "country" to "us", "autoplay" to "1", "remove_played_from_up_next" to "1", "skip_back" to "15",
             "skip_forward" to "30", "speed" to "1.0", "max_eps" to "300", "accent" to "#39FF14",
+            "night_owl_from" to "22:00", "night_owl_to" to "07:00", "download_ahead" to "2", "download_wifi_only" to "1",
         )
     }
 
@@ -64,6 +65,15 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "podlite.db",
         db.execSQL("""CREATE TABLE IF NOT EXISTS radio_favs (uuid TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL,
             tags TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', codec TEXT NOT NULL DEFAULT '',
             bitrate INTEGER NOT NULL DEFAULT 0)""")
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        // older builds called this setting "remove_played"; the Windows app and backups use the long name
+        if (!db.isReadOnly) {
+            db.execSQL("UPDATE OR IGNORE settings SET key='remove_played_from_up_next' WHERE key='remove_played'")
+            db.execSQL("DELETE FROM settings WHERE key='remove_played'")
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {

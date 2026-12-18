@@ -2,11 +2,13 @@ package app.podlite
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -101,7 +103,18 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(this, player).setSessionActivity(open).build()
+        // Notification / headset / Bluetooth "next" goes through skipToNext() too, and stays enabled
+        // even when nothing is pre-queued (e.g. auto-play off, or Up Next empty).
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).build()
+            override fun isCommandAvailable(command: Int) =
+                command == Player.COMMAND_SEEK_TO_NEXT || command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
+                    super.isCommandAvailable(command)
+            override fun seekToNext() = skipToNext()
+            override fun seekToNextMediaItem() = skipToNext()
+        }
+        session = MediaSession.Builder(this, sessionPlayer).setSessionActivity(open).build()
         instance = this
         AppLog.i("service created | ${AppLog.deviceState(this)}")
         restoreLast()
@@ -111,7 +124,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            WidgetUi.ACTION_NEXT -> { if (player.mediaItemCount > 0) skipToNext(); return START_NOT_STICKY }
+            WidgetUi.ACTION_NEXT -> { skipToNext(); return START_NOT_STICKY }
             WidgetUi.ACTION_BACK -> { if (player.mediaItemCount > 0) player.seekBack(); return START_NOT_STICKY }
         }
         return super.onStartCommand(intent, flags, startId)
@@ -175,13 +188,59 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         errorRetries = 0
         lastGoodPos = start
         remember()
+        Downloads.sync(this, id)
         AppLog.i("play #$id '${ep.title}' / '${ep.podcastTitle}' from ${start / 1000}s ctx=$context url=${ep.audioUrl}")
     }
 
+    /**
+     * The Next button: always loads and plays the next episode, whatever state the player is in
+     * (paused, stopped, restored after a restart) and whether or not auto-play is on.
+     * Order: the playlist being played -> Up Next -> the next unplayed episode of the same show.
+     */
     fun skipToNext() {
-        val cur = currentId ?: return
-        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
-        else { finished(cur); player.stop(); player.clearMediaItems(); currentId = null; remember() }
+        if (station != null && currentId == null) { nextStation(); return }
+        val cur = currentId
+        if (cur == null) {
+            db.nextInPlaylist(Db.UP_NEXT, null)?.let { playEpisode(it, null) }
+            return
+        }
+        val pick = manualNext(cur) // decide before finished() removes cur from Up Next
+        AppLog.i("next pressed on #$cur -> ${pick?.first ?: "nothing"}")
+        finished(cur)
+        currentId = null // so playEpisode doesn't write a resume point back onto the skipped episode
+        if (pick != null) {
+            playEpisode(pick.first, pick.second)
+        } else {
+            player.stop(); player.clearMediaItems(); remember()
+            Downloads.sync(this, null)
+            WidgetUi.push(this)
+        }
+    }
+
+    /** Radio "next": the favorite after the one playing (alphabetical, wraps around). */
+    private fun nextStation() {
+        val cur = station ?: return
+        val favs = db.radioFavs()
+        if (favs.isEmpty()) return
+        val i = favs.indexOfFirst { it.uuid == cur.uuid }
+        val n = favs[(i + 1) % favs.size]
+        if (n.uuid == cur.uuid) return
+        AppLog.i("next station: '${cur.name}' -> '${n.name}'")
+        playStation(n)
+        WidgetUi.push(this)
+    }
+
+    /** Next episode for a manual skip, with the playlist context to keep. Ignores the auto-play setting. */
+    private fun manualNext(cur: Long): Pair<Long, Long?>? {
+        val ctx = contextPlaylist
+        if (ctx != null && ctx != Db.UP_NEXT) {
+            db.nextInPlaylist(ctx, cur)?.takeIf { it != cur }?.let { return it to ctx }
+        }
+        db.nextInPlaylist(Db.UP_NEXT, cur)?.takeIf { it != cur }?.let { return it to null }
+        val ep = db.episode(cur) ?: return null
+        val list = db.episodesFor(ep.podcastId)
+        val i = list.indexOfFirst { it.id == cur }
+        return list.drop(i + 1).firstOrNull { !it.played }?.let { it.id to null }
     }
 
     fun setSpeed(s: Float) {
@@ -191,7 +250,8 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
 
     /** Call after Up Next / playlists / auto-play setting change so the queued next item is right. */
-    fun refreshNext() {
+    fun refreshNext(sync: Boolean = true) {
+        if (sync) Downloads.sync(this, currentId)
         val cur = currentId ?: return
         val idx = player.currentMediaItemIndex
         if (player.mediaItemCount > idx + 1) player.removeMediaItems(idx + 1, player.mediaItemCount)
@@ -201,7 +261,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     // ================= rules =================
     private fun item(ep: Episode) = MediaItem.Builder()
         .setMediaId(ep.id.toString())
-        .setUri(ep.audioUrl)
+        .setUri(Downloads.local(this, ep.id)?.let { Uri.fromFile(it) } ?: Uri.parse(ep.audioUrl))
         .setMediaMetadata(MediaMetadata.Builder().setTitle(ep.title).setArtist(ep.podcastTitle)
             .setAlbumTitle(ep.podcastTitle).build())
         .build()
@@ -219,7 +279,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     private fun finished(id: Long) {
         db.setPlayed(id, true)
-        if (db.setting("remove_played") == "1") db.removeFromPlaylist(Db.UP_NEXT, id)
+        if (db.setting("remove_played_from_up_next") == "1") db.removeFromPlaylist(Db.UP_NEXT, id)
     }
 
     private fun remember() {
@@ -257,6 +317,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 if (pos > lastGoodPos + 30_000) errorRetries = 0
                 lastGoodPos = pos
             }
+            if (beats % 6 == 0 && NightOwlSchedule.apply(db)) WidgetUi.push(this@PlaybackService)
             if (beats % 6 == 0 && (player.playWhenReady || player.isPlaying)) {
                 AppLog.i("heartbeat #$currentId pos=${player.currentPosition / 1000}s buf=${player.bufferedPosition / 1000}s " +
                         "state=${stateName(player.playbackState)} playing=${player.isPlaying} " +

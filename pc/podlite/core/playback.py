@@ -14,8 +14,9 @@ class Playback:
 
     MAX_RETRIES = 8
 
-    def __init__(self, db, player, log=None):
+    def __init__(self, db, player, log=None, downloads=None):
         self.db = db
+        self.downloads = downloads   # core.downloads.Downloads, or None to always stream
         self.player = player
         self.log = log
         self.retries = 0
@@ -40,7 +41,7 @@ class Playback:
         if ep["played"]:
             self.db.set_played(eid, False)
         speed = float(self.db.get("speed") or 1.0)
-        self.player.load(ep["audio_url"], start=max(0, start - 3), speed=speed, video=self.video_on())
+        self.player.load(self._src(ep), start=max(0, start - 3), speed=speed, video=self.video_on())
         self._last_saved = start
         self.last_pos = start
         self.retries = 0
@@ -57,6 +58,9 @@ class Playback:
         self.retries = 0
         self.player.load(st["url"], speed=1.0, video=False)
         self._log("radio '%s' %s", st["name"], st["url"])
+
+    def _src(self, ep):
+        return self.downloads.source(ep) if self.downloads else ep["audio_url"]
 
     def video_on(self):
         return self.db.get("video") != "0"
@@ -87,7 +91,7 @@ class Playback:
         if self.log:
             self.log.warning("retry %d for #%s at %.0fs", self.retries, self.current["id"], pos)
         speed = float(self.db.get("speed") or 1.0)
-        self.player.load(self.current["audio_url"], start=pos, speed=speed, video=self.video_on())
+        self.player.load(self._src(self.current), start=pos, speed=speed, video=self.video_on())
         return min(60, 5 * 2 ** (self.retries - 1))
 
     def toggle(self):
@@ -126,15 +130,26 @@ class Playback:
         self.save_position()
         self.player.stop()
 
-    def next(self, mark_played=True):
-        """Skip to the next item in the current context. Returns the new episode or None."""
+    def next(self, mark_played=True, manual=False):
+        """Skip to the next item in the current context. Returns the new episode or None.
+        manual=True (the Next button): if the queue is empty, fall back to the next unplayed
+        episode of the same show, and with nothing loaded, start Up Next."""
         if not self.current:
+            if manual and not self.radio:
+                first = self.db.next_in_playlist(UP_NEXT_ID, None)
+                if first:
+                    return self.play(first)
             return None
         cur = self.current["id"]
         if mark_played:
             self._finish(cur)
         nxt = self._next_id(cur)
+        if nxt is None and manual:
+            nxt = self._show_next(cur)
+        self._log("next on #%s -> %s%s", cur, nxt, " (manual)" if manual else "")
         if nxt:
+            if manual:
+                self.status = {}   # don't let play() save a resume point onto the skipped episode
             return self.play(nxt, self.context)
         self.player.stop()
         self.current = None
@@ -191,6 +206,25 @@ class Playback:
 
     def _finish(self, eid):
         self.db.set_played(eid, True)
+
+    def next_station(self):
+        """Radio "next": the favorite after the one playing (alphabetical, wraps around).
+        Returns the station dict, or None if there's no other favorite to go to."""
+        favs = self.db.radio_favs()
+        if not favs:
+            return None
+        cur = (self.radio or {}).get("uuid")
+        i = next((n for n, f in enumerate(favs) if f["uuid"] == cur), -1)
+        st = favs[(i + 1) % len(favs)]
+        return None if st["uuid"] == cur else st
+
+    def _show_next(self, cur):
+        ep = self.db.episode(cur)
+        if not ep:
+            return None
+        ids = [(r["id"], r["played"]) for r in self.db.episodes_for(ep["podcast_id"])]
+        after = next((i for i, (e, _) in enumerate(ids) if e == cur), -1)
+        return next((e for e, played in ids[after + 1:] if not played), None)
 
     def _next_id(self, cur):
         ctx = self.context if self.context is not None else UP_NEXT_ID

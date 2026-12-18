@@ -38,8 +38,17 @@ object WidgetUi {
             val db = Db.get(ctx)
             db.setting("last_episode").toLongOrNull()?.let { db.episode(it) }?.let { title = it.title; sub = it.podcastTitle }
         }
-        val accent = try { Color.parseColor(Db.get(ctx).setting("accent")) } catch (e: Exception) { Color.GREEN }
+        val night = Db.get(ctx).setting("night_owl") == "1"
+        val accent = if (night) Color.parseColor("#C02A2A")
+            else try { Color.parseColor(Db.get(ctx).setting("accent")) } catch (e: Exception) { Color.parseColor("#39FF14") }
+        val text = Color.parseColor(if (night) "#A33A3A" else "#E6E6E6")
+        val sub2 = Color.parseColor(if (night) "#5E2121" else "#8C8C8C")
         val v = RemoteViews(ctx.packageName, R.layout.widget).apply {
+            setInt(R.id.w_root, "setBackgroundResource", if (night) R.drawable.widget_bg_night else R.drawable.widget_bg)
+            setTextColor(R.id.w_title, text)
+            setTextColor(R.id.w_sub, sub2)
+            setTextColor(R.id.w_back, text)
+            setTextColor(R.id.w_next, text)
             setTextViewText(R.id.w_title, title)
             setTextViewText(R.id.w_sub, sub)
             setTextViewText(R.id.w_play, if (playing) "❚❚" else "▶")

@@ -15,7 +15,8 @@ import java.util.Locale
 object Backup {
     private const val FORMAT = "podlite-backup"
     private val SETTINGS = listOf("accent", "speed", "skip_back", "skip_forward", "autoplay", "country", "video",
-        "viz", "night_owl")
+        "viz", "night_owl", "remove_played_from_up_next", "night_owl_auto", "night_owl_from", "night_owl_to",
+        "download_ahead", "download_wifi_only")
 
     data class Result(val newPodcasts: List<Long>, val episodes: Int, val playlists: Int, val radio: Int)
 

@@ -80,6 +80,7 @@ class MainActivity : Activity() {
         window.attributes = window.attributes.apply {
             screenBrightness = if (nightOwl) 0.02f else android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
+        WidgetUi.push(this) // the home-screen widget follows Night Owl too
     }
 
     private lateinit var db: Db
@@ -180,8 +181,11 @@ class MainActivity : Activity() {
 
     // ================= lifecycle =================
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         db = Db.get(this)
+        // must be set before the window is created so seek bar, fields, dialogs etc. pick up the red palette
+        NightOwlSchedule.apply(db)
+        if (db.setting("night_owl") == "1") setTheme(R.style.PodTheme_NightOwl)
+        super.onCreate(savedInstanceState)
         charts = ChartCache(this)
         loadPalette()
         buildUi()
@@ -324,8 +328,23 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    /** Re-check the Night Owl schedule every minute while the app is on screen. */
+    private val owlTick = object : Runnable {
+        override fun run() {
+            if (NightOwlSchedule.apply(db) || (db.setting("night_owl") == "1") != nightOwl) { recreate(); return }
+            ui.postDelayed(this, 60_000)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        ui.removeCallbacks(owlTick)
+    }
+
     override fun onResume() {
         super.onResume()
+        if (NightOwlSchedule.apply(db) || (db.setting("night_owl") == "1") != nightOwl) { recreate(); return }
+        ui.postDelayed(owlTick, 60_000)
         pendingUpdate?.let { u ->
             if (packageManager.canRequestPackageInstalls()) { pendingUpdate = null; installUpdate(u) }
         }
@@ -424,6 +443,9 @@ class MainActivity : Activity() {
         val seekRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         seek = SeekBar(this).apply {
             max = 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(divC)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {}
                 override fun onStartTrackingTouch(s: SeekBar) { seeking = true }
@@ -589,7 +611,8 @@ class MainActivity : Activity() {
             }
             val sub = listOfNotNull(if (showPodcast) e.podcastTitle else null, fmtDate(e.pubTs).ifEmpty { null },
                 if (e.duration > 0) fmtTime(e.duration) else null,
-                if (VIDEO_EXT.containsMatchIn(e.audioUrl)) "video" else null).joinToString(" · ")
+                if (VIDEO_EXT.containsMatchIn(e.audioUrl)) "video" else null,
+                if (Downloads.local(this, e.id) != null) "saved" else null).joinToString(" · ")
             Row(e.title, sub, state, bold = e.id == cur, dim = e.played && e.id != cur,
                 tap = { play(e.id, playlist?.takeIf { it != Db.UP_NEXT }) },
                 long = { episodeMenu(e, playlist) })
@@ -915,7 +938,7 @@ class MainActivity : Activity() {
 
     private fun menu() {
         val auto = db.setting("autoplay") == "1"
-        val rem = db.setting("remove_played") == "1"
+        val rem = db.setting("remove_played_from_up_next") == "1"
         val pm = getSystemService(PowerManager::class.java)
         val battOk = pm.isIgnoringBatteryOptimizations(packageName)
         menuDialog("PodLite ${BuildConfigLite.version(this)}", listOf(
@@ -924,7 +947,7 @@ class MainActivity : Activity() {
             "Auto-play next: ${if (auto) "ON" else "OFF"}" to {
                 db.setSetting("autoplay", if (auto) "0" else "1"); PlaybackService.instance?.refreshNext()
             },
-            "Remove finished from Up Next: ${if (rem) "ON" else "OFF"}" to { db.setSetting("remove_played", if (rem) "0" else "1") },
+            "Remove finished from Up Next: ${if (rem) "ON" else "OFF"}" to { db.setSetting("remove_played_from_up_next", if (rem) "0" else "1") },
             "Skip back: ${db.setting("skip_back")}s" to { askText("Skip back seconds", db.setting("skip_back")) {
                 it.toIntOrNull()?.let { v -> db.setSetting("skip_back", v.toString()); toast("Applies after restart") } } },
             "Skip forward: ${db.setting("skip_forward")}s" to { askText("Skip forward seconds", db.setting("skip_forward")) {
@@ -933,7 +956,13 @@ class MainActivity : Activity() {
                 db.setSetting("country", it.lowercase().take(2)); discoverCache = null } },
             "Background playback: ${if (battOk) "unrestricted ✓" else "RESTRICTED — tap to fix"}" to { askBattery(force = true) },
             "Night Owl mode: ${if (nightOwl) "ON" else "OFF"}" to { db.setSetting("night_owl", if (nightOwl) "0" else "1"); recreate() },
+            "Night Owl schedule: ${owlSchedLabel()}" to { owlScheduleMenu() },
             "Accent color…" to { pickAccent() },
+            "Save for offline: ${dlLabel()}" to { pickDownloadAhead() },
+            "Offline saving on mobile data: ${if (db.setting("download_wifi_only") != "0") "OFF (Wi-Fi only)" else "ON"}" to {
+                db.setSetting("download_wifi_only", if (db.setting("download_wifi_only") != "0") "0" else "1")
+                Downloads.sync(this, PlaybackService.instance?.currentId)
+            },
             "Visualizer: ${if (db.setting("viz") == "1") "ON" else "OFF"}" to {
                 val on = db.setting("viz") != "1"
                 db.setSetting("viz", if (on) "1" else "0")
@@ -990,6 +1019,53 @@ class MainActivity : Activity() {
                 recreate()   // applies imported accent / Night Owl / visualizer settings
             }
         }
+    }
+
+    private fun owlSchedLabel(): String {
+        if (db.setting("night_owl_auto") != "1") return "OFF"
+        val f = NightOwlSchedule.parse(db.setting("night_owl_from"))
+        val t = NightOwlSchedule.parse(db.setting("night_owl_to"))
+        return if (f == null || t == null) "OFF" else "${NightOwlSchedule.fmt(f)}–${NightOwlSchedule.fmt(t)}"
+    }
+
+    private fun owlScheduleMenu() {
+        val on = db.setting("night_owl_auto") == "1"
+        val hours = "${db.setting("night_owl_from")}-${db.setting("night_owl_to")}"
+        menuDialog("Night Owl schedule", listOf(
+            (if (on) "Turn schedule off" else "Turn schedule on ($hours)") to {
+                db.setSetting("night_owl_auto", if (on) "0" else "1")
+                db.setSetting("night_owl_sched_state", "")
+                if (!on && NightOwlSchedule.apply(db)) recreate() else toast(if (on) "Schedule off" else "Schedule on: $hours")
+            },
+            "Change hours ($hours)…" to {
+                askText("Night Owl hours, start-end", hours, "22:00-07:00") { txt ->
+                    val parts = txt.split('-', '–', '—').map { it.trim() }
+                    val f = parts.getOrNull(0)?.let { NightOwlSchedule.parse(it) }
+                    val t = parts.getOrNull(1)?.let { NightOwlSchedule.parse(it) }
+                    if (parts.size != 2 || f == null || t == null || f == t) { toast("Use start-end, like 22:00-07:00"); return@askText }
+                    db.setSetting("night_owl_from", NightOwlSchedule.fmt(f))
+                    db.setSetting("night_owl_to", NightOwlSchedule.fmt(t))
+                    db.setSetting("night_owl_auto", "1")
+                    db.setSetting("night_owl_sched_state", "")
+                    if (NightOwlSchedule.apply(db)) recreate()
+                    else toast("Night Owl ${NightOwlSchedule.fmt(f)}–${NightOwlSchedule.fmt(t)}")
+                }
+            },
+        ))
+    }
+
+    private fun dlLabel(): String = when (val n = db.setting("download_ahead").toIntOrNull() ?: 2) {
+        0 -> "OFF"; 1 -> "playing + next episode"; else -> "playing + next $n"
+    }
+
+    private fun pickDownloadAhead() {
+        val opts = listOf(0, 1, 2, 3, 5)
+        val names = opts.map { if (it == 0) "Off (always stream)" else "Playing episode + next $it in Up Next" }
+        AlertDialog.Builder(this).setTitle("Save for offline").setItems(names.toTypedArray()) { _, i ->
+            db.setSetting("download_ahead", opts[i].toString())
+            Downloads.sync(this, PlaybackService.instance?.currentId)
+            render()
+        }.show()
     }
 
     private fun pickAccent() {

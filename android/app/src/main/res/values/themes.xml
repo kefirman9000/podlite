@@ -7,4 +7,37 @@
         <item name="android:statusBarColor">#121212</item>
         <item name="android:navigationBarColor">#121212</item>
     </style>
+
+    <!-- Night Owl: every theme-driven control (seek bar, text fields, cursors, selection handles,
+         scroll glow, ripples, dialogs) in dim red instead of the default neon green. -->
+    <style name="PodTheme.NightOwl">
+        <item name="android:colorPrimary">#080303</item>
+        <item name="android:colorPrimaryDark">#000000</item>
+        <item name="android:colorAccent">#C02A2A</item>
+        <item name="android:colorControlActivated">#C02A2A</item>
+        <item name="android:colorControlNormal">#5E2121</item>
+        <item name="android:colorControlHighlight">#33C02A2A</item>
+        <item name="android:textColorHighlight">#5E2121</item>
+        <item name="android:textColorPrimary">#A33A3A</item>
+        <item name="android:textColorSecondary">#5E2121</item>
+        <item name="android:textColorHint">#5E2121</item>
+        <item name="android:colorBackground">#000000</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:alertDialogTheme">@style/PodDialog.NightOwl</item>
+    </style>
+
+    <style name="PodDialog.NightOwl" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#C02A2A</item>
+        <item name="android:colorControlActivated">#C02A2A</item>
+        <item name="android:colorControlNormal">#5E2121</item>
+        <item name="android:colorControlHighlight">#33C02A2A</item>
+        <item name="android:colorBackground">#0A0404</item>
+        <item name="android:textColorPrimary">#A33A3A</item>
+        <item name="android:textColorSecondary">#5E2121</item>
+        <item name="android:textColorHint">#5E2121</item>
+        <item name="android:textColorHighlight">#5E2121</item>
+        <item name="android:textColorAlertDialogListItem">#A33A3A</item>
+    </style>
 </resources>

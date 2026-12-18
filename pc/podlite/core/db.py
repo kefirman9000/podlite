@@ -66,6 +66,10 @@ DEFAULTS = {
     "volume": "100",
     "episodes_per_feed": "300",
     "video": "1",
+    "night_owl_from": "22:00",
+    "night_owl_to": "07:00",
+    "download_ahead": "2",
+    "download_wifi_only": "1",
 }
 
 

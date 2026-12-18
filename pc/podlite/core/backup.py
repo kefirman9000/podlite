@@ -7,7 +7,10 @@ import json
 import time
 
 FORMAT = "podlite-backup"
-SETTINGS = ["accent", "speed", "skip_back", "skip_forward", "autoplay", "country", "video", "viz", "night_owl"]
+# Keep this list in step with Backup.kt on Android.
+SETTINGS = ["accent", "speed", "skip_back", "skip_forward", "autoplay", "country", "video", "viz", "night_owl",
+            "remove_played_from_up_next", "night_owl_auto", "night_owl_from", "night_owl_to",
+            "download_ahead", "download_wifi_only"]
 
 
 def export_backup(db, path):

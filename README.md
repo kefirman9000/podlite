@@ -15,7 +15,7 @@ A small, text-only podcast and internet-radio player for Android and Windows: no
 
 *Windows app, default neon-green accent, with the visualizer on. The shows in the screenshots are made-up demo data.*
 
-**Features:** follow shows (tap **+**), search, Up Next and custom playlists, auto-play, resume where you left off, Top charts by genre (refreshed daily), Discover suggestions based on the genres you follow, **internet radio** with favorites, video podcasts with **picture-in-picture**, an optional **visualizer**, a custom **accent color** (neon green by default), **Night Owl mode** (pure black and dim red; on Android it also dims the screen), a **home-screen widget**, **in-app updates**, and a one-tap bug report.
+**Features:** follow shows (tap **+**), search, Up Next and custom playlists, auto-play, resume where you left off, Top charts by genre (refreshed daily), Discover suggestions based on the genres you follow, **internet radio** with favorites, video podcasts with **picture-in-picture**, an optional **visualizer**, a custom **accent color** (neon green by default), **Night Owl mode** (pure black and dim red; on Android it also dims the screen) that can switch on and off **on a schedule**, **save for offline** (the playing episode plus the next few in Up Next are downloaded, so a dropped connection doesn't stop playback), a **home-screen widget**, **in-app updates**, and a one-tap bug report.
 
 ## Android
 Every push to `main` builds a signed APK on GitHub Actions and attaches it to a new **Release**. Install it on the phone; later builds install over it.
@@ -31,6 +31,12 @@ How it keeps playing all night:
 **Backup / move between phone and PC:** ⋯ → *Export backup* saves `podlite-backup.json`, and *Import backup* on the other device merges it in. Both apps use the same file. It carries your followed shows, played and in-progress episodes with resume points, playlists and Up Next, radio favorites, and your main settings. Nothing already on the device is deleted.
 
 **Widget:** long-press the home screen → Widgets → PodLite. It has ↺ 15s back, ▶/❚❚, and ⏭ next. Play resumes your last episode where you left off, or starts Up Next. Tap the title to open the app.
+
+**Night Owl schedule:** ⋯ → *Night Owl schedule* (Android) or *Settings* (Windows). Default hours are 22:00–07:00. Switching Night Owl by hand in between still works; the schedule takes over again at the next start or end time.
+
+**Save for offline:** on by default for the playing episode plus the next 2 in Up Next (Wi-Fi only on Android). Saved episodes show *saved* in the list, and files are deleted once they're no longer coming up. Change it in ⋯ → *Save for offline* (Android) or *Settings* (Windows).
+
+**Next:** always plays something: the playlist you're in, then Up Next, then the next unplayed episode of the same show. On radio it moves to your next favorite station.
 
 Usage: tap an episode to play it. Long-press for *Play next*, *Add to Up Next*, *Add to playlist*, *Mark played* and reordering.
 

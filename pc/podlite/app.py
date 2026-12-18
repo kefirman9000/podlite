@@ -10,8 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .core import backup, charts, directory, feeds, opml, radio, updater
+from .core import backup, charts, directory, feeds, opml, radio, schedule, updater
 from .core.db import DB, UP_NEXT_ID, default_data_dir
+from .core.downloads import Downloads
 from .core.diagnostics import VERSION, KeepAwake, make_bug_report, setup_logging
 from .core.playback import Playback
 from .core.player import Player, find_mpv
@@ -289,7 +290,10 @@ class App:
         self.dragging = False
         self.refreshing = 0
         self.player = NullPlayer()
-        self.pb = Playback(self.db, self.player, self.log)
+        self.downloads = Downloads(self.db, self.data_dir, self.log,
+                                   on_saved=lambda eid: self.ui_q.put((self._on_saved, (eid,))))
+        self.pb = Playback(self.db, self.player, self.log, self.downloads)
+        schedule.apply(self.db)        # start in the right mode if the Night Owl schedule says so
 
         root.title("PodLite")
         root.geometry(self.db.get("geometry") or "1120x720")
@@ -304,6 +308,7 @@ class App:
         root.after(800, lambda: self.refresh_feeds(stale_only=True))
         root.after(PERIODIC_REFRESH_MS, self._periodic_refresh)
         root.after(5000, self._chart_daily)
+        root.after(30_000, self._night_tick)
         target = self.db.get("updating_to")
         if target and updater.can_self_update():
             self.db.set("updating_to", "")
@@ -828,7 +833,7 @@ class App:
             self.log.error("player start failed: %r", e)
             self.player = NullPlayer()
             self.pb.player = self.player
-            self.root.after(300, lambda: self._mpv_missing(str(e)))
+            self.root.after(300, lambda msg=str(e): self._mpv_missing(msg))
             return
         self.pb.player = self.player
 
@@ -929,8 +934,19 @@ class App:
         self.pb.skip_forward()
 
     def pb_next(self):
-        self.pb.next(mark_played=True)
+        if isinstance(self.player, NullPlayer):
+            messagebox.showwarning("No audio player", "mpv was not found. Set its path in File → Settings.")
+            return
+        if self.pb.radio and not self.pb.current:
+            st = self.pb.next_station()
+            if st:
+                self.play_station(st)
+            else:
+                self.set_status("Save more stations to favorites (★) to skip between them")
+            return
+        nxt = self.pb.next(mark_played=True, manual=True)
         self._after_track_change()
+        self.set_status("" if nxt or self.pb.radio else "Nothing left to play")
 
     def toggle_video(self):
         on = self.db.get("video") == "0"
@@ -1056,6 +1072,7 @@ class App:
 
     # ================= navigation =================
     def reload_nav(self, keep=False):
+        self.downloads.sync(self.pb.current["id"] if self.pb.current else None)
         cur = self.nav.selection()
         open_state = {k: self.nav.item(k, "open") for k in ("h:pl", "h:pod") if self.nav.exists(k)}
         self.nav.delete(*self.nav.get_children())
@@ -1226,6 +1243,8 @@ class App:
                 state, tags = "", ()
             if e["media"] == "video" and e["id"] != cur:
                 state = ("▣ video  " + state).strip()
+            if not e["played"] and e["id"] != cur and self.downloads.local(e["id"]):
+                state = (state + "  saved").strip()
             iid = f"e{e['id']}"
             if self.tree.exists(iid):
                 continue
@@ -1607,6 +1626,18 @@ class App:
         elif self.view and (self.view in ("new", "prog") or self.view.startswith(("pod:", "pl:"))):
             self.refresh_view(keep_selection=True)
 
+    def _night_tick(self):
+        if schedule.apply(self.db):
+            on = self.db.get("night_owl") == "1"
+            self.log.info("Night Owl schedule: turned %s", "on" if on else "off")
+            self._rebuild()
+            self.set_status("Night Owl mode on (scheduled)" if on else "Night Owl mode off (scheduled)")
+        self.root.after(30_000, self._night_tick)
+
+    def _on_saved(self, eid):
+        if self.view and self.tree.exists(f"e{eid}"):
+            self.refresh_view(keep_selection=True)
+
     def _periodic_refresh(self):
         self.refresh_feeds(stale_only=True)
         self.root.after(PERIODIC_REFRESH_MS, self._periodic_refresh)
@@ -1862,7 +1893,10 @@ class App:
         f.pack()
         fields = [("mpv_path", "mpv.exe path (blank = auto)"), ("country", "Store country code (us, gb, ca…)"),
                   ("skip_back", "Skip back seconds"), ("skip_forward", "Skip forward seconds"),
-                  ("episodes_per_feed", "Max episodes kept per feed")]
+                  ("episodes_per_feed", "Max episodes kept per feed"),
+                  ("download_ahead", "Save for offline: next N in Up Next (0 = off)"),
+                  ("night_owl_from", "Night Owl schedule starts (HH:MM)"),
+                  ("night_owl_to", "Night Owl schedule ends (HH:MM)")]
         vars_ = {}
         for i, (k, label) in enumerate(fields):
             ttk.Label(f, text=label).grid(row=i, column=0, sticky="w", pady=2)
@@ -1873,7 +1907,8 @@ class App:
             filedialog.askopenfilename(parent=w, filetypes=[("mpv", "mpv*"), ("All", "*.*")]) or
             vars_["mpv_path"].get())).grid(row=0, column=2, padx=4)
         checks = [("autoplay", "Auto-play next episode when one ends"),
-                  ("remove_played_from_up_next", "Remove finished episodes from Up Next")]
+                  ("remove_played_from_up_next", "Remove finished episodes from Up Next"),
+                  ("night_owl_auto", "Turn Night Owl mode on and off on that schedule")]
         cvars = {}
         for j, (k, label) in enumerate(checks, len(fields)):
             v = tk.BooleanVar(value=self.db.get(k) == "1")
@@ -1881,13 +1916,27 @@ class App:
             cvars[k] = v
 
         def save():
+            for k in ("night_owl_from", "night_owl_to"):
+                m = schedule.parse_hhmm(vars_[k].get())
+                if m is None:
+                    messagebox.showwarning("Settings", "Night Owl times look like 22:00 or 7:30.", parent=w)
+                    return
+                vars_[k].set("%d:%02d" % divmod(m, 60))
+            if not vars_["download_ahead"].get().strip().isdigit():
+                vars_["download_ahead"].set("0")
             old_mpv = self.db.get("mpv_path")
+            old_sched = [self.db.get(k) for k in ("night_owl_auto", "night_owl_from", "night_owl_to")]
             for k, v in vars_.items():
                 self.db.set(k, v.get().strip())
             for k, v in cvars.items():
                 self.db.set(k, "1" if v.get() else "0")
             self.suggest_cache = None
             w.destroy()
+            self.downloads.sync(self.pb.current["id"] if self.pb.current else None)
+            if [self.db.get(k) for k in ("night_owl_auto", "night_owl_from", "night_owl_to")] != old_sched:
+                self.db.set("night_owl_sched_state", "")   # apply the new schedule right away
+                if schedule.apply(self.db):
+                    self._rebuild()
             if self.db.get("mpv_path") != old_mpv or isinstance(self.player, NullPlayer):
                 try:
                     self.player.shutdown()
