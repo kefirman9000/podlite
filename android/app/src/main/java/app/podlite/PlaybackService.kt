@@ -107,12 +107,16 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         // even when nothing is pre-queued (e.g. auto-play off, or Up Next empty).
         val sessionPlayer = object : ForwardingPlayer(player) {
             override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
-                .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).build()
+                .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM).build()
             override fun isCommandAvailable(command: Int) =
                 command == Player.COMMAND_SEEK_TO_NEXT || command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
+                    command == Player.COMMAND_SEEK_TO_PREVIOUS || command == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ||
                     super.isCommandAvailable(command)
             override fun seekToNext() = skipToNext()
             override fun seekToNextMediaItem() = skipToNext()
+            override fun seekToPrevious() = skipToPrevious()
+            override fun seekToPreviousMediaItem() = skipToPrevious()
         }
         session = MediaSession.Builder(this, sessionPlayer).setSessionActivity(open).build()
         instance = this
@@ -125,6 +129,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             WidgetUi.ACTION_NEXT -> { skipToNext(); return START_NOT_STICKY }
+            WidgetUi.ACTION_PREV -> { skipToPrevious(); return START_NOT_STICKY }
             WidgetUi.ACTION_BACK -> { if (player.mediaItemCount > 0) player.seekBack(); return START_NOT_STICKY }
         }
         return super.onStartCommand(intent, flags, startId)
@@ -171,7 +176,8 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
 
     // ================= commands (main thread) =================
-    fun playEpisode(id: Long, context: Long?) {
+    fun playEpisode(id: Long, context: Long?, record: Boolean = true) {
+        if (record) currentId?.takeIf { it != id }?.let { pushHistory(it, positionOf(it)) }
         savePosition()
         val ep = db.episode(id) ?: return
         if (ep.played) db.setPlayed(id, false)
@@ -206,6 +212,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         }
         val pick = manualNext(cur) // decide before finished() removes cur from Up Next
         AppLog.i("next pressed on #$cur -> ${pick?.first ?: "nothing"}")
+        pushHistory(cur, positionOf(cur))
         finished(cur)
         currentId = null // so playEpisode doesn't write a resume point back onto the skipped episode
         if (pick != null) {
@@ -217,13 +224,65 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         }
     }
 
+    /**
+     * The Back button: goes to the episode you were listening to before this one, at the spot you left it,
+     * and puts the current episode at the front of Up Next so Next brings you straight back.
+     * With no earlier episode, it restarts the current one. On radio: the previous favorite station.
+     */
+    fun skipToPrevious() {
+        if (station != null && currentId == null) { nextStation(-1); return }
+        val cur = currentId
+        var pick: Pair<Long, Long>? = null
+        val hist = history()
+        while (hist.isNotEmpty()) {
+            val h = hist.removeAt(hist.size - 1)
+            if (h.first != cur && db.episode(h.first) != null) { pick = h; break }
+        }
+        saveHistory(hist)
+        if (pick == null) {
+            if (cur != null) { player.seekTo(0); player.play() }
+            return
+        }
+        AppLog.i("back pressed on #$cur -> #${pick.first} at ${pick.second / 1000}s")
+        if (cur != null) {
+            savePosition()
+            db.addToPlaylist(Db.UP_NEXT, listOf(cur), front = true)
+        }
+        db.setPlayed(pick.first, false)
+        if (pick.second > 0) db.savePosition(pick.first, pick.second, 0)
+        currentId = null
+        playEpisode(pick.first, null, record = false)
+    }
+
+    // History of episodes left behind (newest last), "id@ms,id@ms", kept to the last 30.
+    private fun history(): MutableList<Pair<Long, Long>> = db.setting("history").split(',').mapNotNull { e ->
+        val p = e.split('@'); val id = p[0].toLongOrNull() ?: return@mapNotNull null
+        id to (p.getOrNull(1)?.toLongOrNull() ?: 0L)
+    }.toMutableList()
+
+    private fun saveHistory(h: List<Pair<Long, Long>>) =
+        db.setSetting("history", h.takeLast(30).joinToString(",") { "${it.first}@${it.second}" })
+
+    private fun pushHistory(id: Long, posMs: Long) {
+        val h = history().apply { removeAll { it.first == id }; add(id to posMs) }
+        saveHistory(h)
+    }
+
+    /** Where the player is in episode [id] (0 if it isn't the loaded one, or it's basically finished). */
+    private fun positionOf(id: Long): Long {
+        if (player.currentMediaItem?.mediaId != id.toString()) return 0L
+        val pos = player.currentPosition
+        val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        return if (dur > 0 && pos > dur * 0.95) 0L else pos
+    }
+
     /** Radio "next": the favorite after the one playing (alphabetical, wraps around). */
-    private fun nextStation() {
+    private fun nextStation(step: Int = 1) {
         val cur = station ?: return
         val favs = db.radioFavs()
         if (favs.isEmpty()) return
         val i = favs.indexOfFirst { it.uuid == cur.uuid }
-        val n = favs[(i + 1) % favs.size]
+        val n = if (i < 0) favs[if (step > 0) 0 else favs.size - 1] else favs[((i + step) % favs.size + favs.size) % favs.size]
         if (n.uuid == cur.uuid) return
         AppLog.i("next station: '${cur.name}' -> '${n.name}'")
         playStation(n)
@@ -334,7 +393,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val prev = currentId
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
             AppLog.i("advance #$prev -> #$newId (${if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) "ended" else "skipped"})")
-            if (prev != null && prev != newId) finished(prev)
+            if (prev != null && prev != newId) { pushHistory(prev, 0); finished(prev) }
             currentId = newId
             val ctx = contextPlaylist
             if (ctx != null && !db.contains(ctx, newId)) contextPlaylist = null

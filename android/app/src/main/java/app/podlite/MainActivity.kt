@@ -464,6 +464,7 @@ class MainActivity : Activity() {
         val ctl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         val back = db.setting("skip_back")
         val fwd = db.setting("skip_forward")
+        ctl.addView(btn("Back") { withService { it.skipToPrevious(); render() } })
         ctl.addView(btn("−$back") { controller?.seekBack() })
         playBtn = btn("▶") { togglePlay() }.apply { textSize = 20f; setTextColor(accent) }
         ctl.addView(playBtn)

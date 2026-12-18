@@ -19,6 +19,7 @@ class PodWidget : AppWidgetProvider() {
 object WidgetUi {
     const val ACTION_NEXT = "app.podlite.NEXT"
     const val ACTION_BACK = "app.podlite.BACK"
+    const val ACTION_PREV = "app.podlite.PREV"
 
     /** Redraw every placed widget from the current playback state (cheap; called on state changes only). */
     fun push(ctx: Context) {
@@ -48,6 +49,7 @@ object WidgetUi {
             setTextColor(R.id.w_title, text)
             setTextColor(R.id.w_sub, sub2)
             setTextColor(R.id.w_back, text)
+            setTextColor(R.id.w_prev, text)
             setTextColor(R.id.w_next, text)
             setTextViewText(R.id.w_title, title)
             setTextViewText(R.id.w_sub, sub)
@@ -64,6 +66,8 @@ object WidgetUi {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             setOnClickPendingIntent(R.id.w_next, PendingIntent.getService(ctx, 12,
                 Intent(ctx, PlaybackService::class.java).setAction(ACTION_NEXT), PendingIntent.FLAG_IMMUTABLE))
+            setOnClickPendingIntent(R.id.w_prev, PendingIntent.getService(ctx, 14,
+                Intent(ctx, PlaybackService::class.java).setAction(ACTION_PREV), PendingIntent.FLAG_IMMUTABLE))
             setOnClickPendingIntent(R.id.w_back, PendingIntent.getService(ctx, 13,
                 Intent(ctx, PlaybackService::class.java).setAction(ACTION_BACK), PendingIntent.FLAG_IMMUTABLE))
         }

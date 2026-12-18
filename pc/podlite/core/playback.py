@@ -29,7 +29,9 @@ class Playback:
         self._last_saved = 0.0
 
     # ---------- control ----------
-    def play(self, eid, context_playlist=None):
+    def play(self, eid, context_playlist=None, record=True):
+        if record and self.current and self.current["id"] != eid:
+            self._push_history(self.current["id"], self._pos_now())
         self.save_position()
         ep = self.db.episode(eid)
         if not ep:
@@ -141,6 +143,7 @@ class Playback:
                     return self.play(first)
             return None
         cur = self.current["id"]
+        self._push_history(cur, self._pos_now() if manual else 0)
         if mark_played:
             self._finish(cur)
         nxt = self._next_id(cur)
@@ -150,6 +153,7 @@ class Playback:
         if nxt:
             if manual:
                 self.status = {}   # don't let play() save a resume point onto the skipped episode
+            self.current = None    # already recorded in the history above
             return self.play(nxt, self.context)
         self.player.stop()
         self.current = None
@@ -207,15 +211,70 @@ class Playback:
     def _finish(self, eid):
         self.db.set_played(eid, True)
 
-    def next_station(self):
-        """Radio "next": the favorite after the one playing (alphabetical, wraps around).
+    def previous(self):
+        """The Back button: go to the episode you were on before this one, at the spot you left it, and put
+        the current episode at the front of Up Next so Next brings you straight back. With no earlier
+        episode, restart the current one. Returns the episode now playing (or None)."""
+        cur = self.current["id"] if self.current else None
+        hist = self._history()
+        pick = None
+        while hist:
+            eid, pos = hist.pop()
+            if eid != cur and self.db.episode(eid):
+                pick = (eid, pos)
+                break
+        self._save_history(hist)
+        if pick is None:
+            if self.current:
+                self.player.seek_abs(0)
+                if self.status.get("paused"):
+                    self.player.toggle_pause()
+            return self.current
+        self._log("back on #%s -> #%s at %.0fs", cur, pick[0], pick[1])
+        if cur is not None:
+            self.save_position()
+            self.db.add_to_playlist(UP_NEXT_ID, [cur], front=True)
+        self.db.set_played(pick[0], False)
+        if pick[1] > 0:
+            self.db.save_position(pick[0], pick[1], None)
+        self.status = {}
+        return self.play(pick[0], None, record=False)
+
+    # History of episodes left behind (newest last): "id@seconds,...", the last 30.
+    def _history(self):
+        out = []
+        for item in (self.db.get("history") or "").split(","):
+            eid, _, pos = item.partition("@")
+            if eid.isdigit():
+                try:
+                    out.append((int(eid), float(pos or 0)))
+                except ValueError:
+                    out.append((int(eid), 0.0))
+        return out
+
+    def _save_history(self, hist):
+        self.db.set("history", ",".join(f"{e}@{p:.0f}" for e, p in hist[-30:]))
+
+    def _push_history(self, eid, pos):
+        hist = [h for h in self._history() if h[0] != eid]
+        hist.append((eid, pos))
+        self._save_history(hist)
+
+    def _pos_now(self):
+        if self.status.get("idle", True):
+            return self.last_pos if self.current and self.last_pos > 5 else 0
+        pos, dur = self.status.get("pos") or 0, self.status.get("dur") or 0
+        return 0 if dur and pos >= dur * self.DONE_FRACTION else pos
+
+    def next_station(self, step=1):
+        """Radio "next"/"back": the favorite after (or before) the one playing, alphabetical, wrapping.
         Returns the station dict, or None if there's no other favorite to go to."""
         favs = self.db.radio_favs()
         if not favs:
             return None
         cur = (self.radio or {}).get("uuid")
-        i = next((n for n, f in enumerate(favs) if f["uuid"] == cur), -1)
-        st = favs[(i + 1) % len(favs)]
+        i = next((n for n, f in enumerate(favs) if f["uuid"] == cur), None)
+        st = favs[(0 if step > 0 else -1) if i is None else (i + step) % len(favs)]
         return None if st["uuid"] == cur else st
 
     def _show_next(self, cur):

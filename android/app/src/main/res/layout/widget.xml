@@ -40,6 +40,15 @@
     </LinearLayout>
 
     <TextView
+        android:id="@+id/w_prev"
+        android:layout_width="40dp"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:text="⏮"
+        android:textColor="#E6E6E6"
+        android:textSize="18sp" />
+
+    <TextView
         android:id="@+id/w_back"
         android:layout_width="44dp"
         android:layout_height="match_parent"

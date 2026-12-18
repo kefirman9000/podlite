@@ -399,6 +399,7 @@ class App:
         mid.grid(row=0, column=1, sticky="ew", padx=16)
         ctl = ttk.Frame(mid, style="Bar.TFrame")
         ctl.pack()
+        ttk.Button(ctl, text="⏮", style="Ctl.TButton", command=self.pb_prev).pack(side="left", padx=(0, 10))
         ttk.Button(ctl, text=f"↺ {self.db.get('skip_back')}", style="Ctl.TButton", command=self.pb_back).pack(side="left")
         self.play_btn = RoundButton(ctl, 42, self.ACCENT, P, self.pb_toggle,
                                     ink="#000000" if self.db.get("night_owl") == "1" else None)
@@ -751,6 +752,7 @@ class App:
         r.bind_all("<Left>", guard(self.pb_back))
         r.bind_all("<Right>", guard(self.pb_fwd))
         r.bind_all("<Control-n>", lambda e: self.pb_next())
+        r.bind_all("<Control-b>", lambda e: self.pb_prev())
         r.bind_all("<Control-f>", lambda e: (self.search_entry.focus_set(), self.search_entry.select_range(0, "end")))
         r.bind_all("<F5>", lambda e: self.refresh_feeds(False))
         r.bind_all("<Control-l>", lambda e: self.toggle_night())
@@ -772,6 +774,7 @@ class App:
             "Space                  Play / pause",
             "Left / Right           Skip back / forward",
             "Ctrl+N                 Next in queue",
+            "Ctrl+B                 Back to the previous episode",
             "[ and ]                Slower / faster",
             "q / Shift+Q            Add to end / front of Up Next",
             "p                      Add to playlist…",
@@ -947,6 +950,19 @@ class App:
         nxt = self.pb.next(mark_played=True, manual=True)
         self._after_track_change()
         self.set_status("" if nxt or self.pb.radio else "Nothing left to play")
+
+    def pb_prev(self):
+        if isinstance(self.player, NullPlayer):
+            messagebox.showwarning("No audio player", "mpv was not found. Set its path in File → Settings.")
+            return
+        if self.pb.radio and not self.pb.current:
+            st = self.pb.next_station(-1)
+            if st:
+                self.play_station(st)
+            return
+        self.pb.previous()
+        self._after_track_change()
+        self.set_status("")
 
     def toggle_video(self):
         on = self.db.get("video") == "0"
