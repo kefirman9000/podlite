@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from .core import backup, charts, directory, feeds, opml, radio, schedule, updater
 from .core.db import DB, UP_NEXT_ID, default_data_dir
 from .core.downloads import Downloads
-from .core.diagnostics import VERSION, KeepAwake, make_bug_report, setup_logging
+from .core.diagnostics import VERSION, KeepAwake, bug_summary, make_bug_report, setup_logging
 from .core.playback import Playback
 from .core.player import Player, find_mpv
 
@@ -319,7 +319,7 @@ class App:
                 self.log.error("update to %s did not apply (still %s)", target, updater.BUILD)
                 root.after(1200, lambda: messagebox.showwarning(
                     "Update didn't apply", f"PodLite is still build {updater.BUILD}. "
-                    "Use ⋯ → Save bug report and send it — it includes the update log."))
+                    "Use ⋯ → Bug report and copy it to Claude — it includes the update log."))
         if time.time() - float(self.db.get("last_update_check") or 0) > 12 * 3600:
             root.after(4000, lambda: self.check_update(manual=False))
         root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -496,7 +496,7 @@ class App:
                       command=self.toggle_night)
         m.add_command(label=("✓ " if self.db.get("viz") == "1" else "") + "Visualizer", command=self.toggle_viz)
         m.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
-        m.add_command(label="Save bug report…", command=self.bug_report)
+        m.add_command(label="Bug report…", command=self.bug_report)
         m.add_command(label="Open log folder", command=self.open_logs)
         m.add_command(label="Keyboard shortcuts", command=self.show_keys)
         m.add_command(label="About", command=lambda: messagebox.showinfo(
@@ -1879,23 +1879,70 @@ class App:
             self.set_status("Exported subscriptions")
 
     def bug_report(self):
-        note = simpledialog.askstring(
-            "Bug report", "What went wrong? (optional — e.g. 'stopped around 2am')", parent=self.root) or ""
-        desk = os.path.join(os.path.expanduser("~"), "Desktop")
-        path = filedialog.asksaveasfilename(
-            defaultextension=".zip", initialdir=desk if os.path.isdir(desk) else self.data_dir,
-            initialfile=time.strftime("PodLite-bug-report-%Y%m%d-%H%M.zip"))
-        if not path:
-            return
-        self.log.info("bug report requested: %s", note)
+        """Shows a plain-text summary of the recent logs with Copy (paste it to Claude) and Save zip."""
+        self.log.info("bug report opened")
         for h in self.log.handlers:
             h.flush()
+        mpv = getattr(self.player, "exe", "") or find_mpv(self.db.get("mpv_path"))
         try:
-            make_bug_report(self.data_dir, self.db, path, getattr(self.player, "exe", "")
-                            or find_mpv(self.db.get("mpv_path")), note)
-            messagebox.showinfo("Bug report saved", f"Saved:\n{path}\n\nSend this zip to Claude.")
+            text = bug_summary(self.data_dir, self.db, mpv)
         except Exception as e:
-            messagebox.showerror("Bug report", str(e))
+            self.log.exception("bug summary failed")
+            text = f"Could not summarize the logs: {e!r}\nUse Save zip instead."
+        w = tk.Toplevel(self.root)
+        w.title("Bug report")
+        w.transient(self.root)
+        f = ttk.Frame(w, padding=10)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="What happened? (optional, e.g. stopped around 2am)").pack(anchor="w")
+        note = tk.StringVar()
+        ttk.Entry(f, textvariable=note, width=90).pack(fill="x", pady=(2, 8))
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True)
+        t = tk.Text(box, width=110, height=30, wrap="none", font=("Consolas", 9))
+        sy = ttk.Scrollbar(box, orient="vertical", command=t.yview)
+        t.configure(yscrollcommand=sy.set)
+        sy.pack(side="right", fill="y")
+        t.pack(side="left", fill="both", expand=True)
+        t.insert("1.0", text)
+        t.configure(state="disabled")
+
+        def full():
+            n = note.get().strip()
+            return n, (text.replace("What happened (user): (not given)", "What happened (user): " + n, 1) if n else text)
+
+        def copy():
+            n, s = full()
+            self.log.info("bug report copied: %s", n)
+            self.root.clipboard_clear()
+            self.root.clipboard_append(s)
+            self.root.update()  # keep the clipboard after the window closes
+            btn.configure(text="Copied ✓")
+            self.set_status("Bug report copied. Paste it into your chat with Claude.")
+
+        def save_zip():
+            n, s = full()
+            desk = os.path.join(os.path.expanduser("~"), "Desktop")
+            path = filedialog.asksaveasfilename(
+                parent=w, defaultextension=".zip", initialdir=desk if os.path.isdir(desk) else self.data_dir,
+                initialfile=time.strftime("PodLite-bug-report-%Y%m%d-%H%M.zip"))
+            if not path:
+                return
+            self.log.info("bug report saved: %s", n)
+            for h in self.log.handlers:
+                h.flush()
+            try:
+                make_bug_report(self.data_dir, self.db, path, mpv, n, summary=s)
+                messagebox.showinfo("Bug report saved", f"Saved:\n{path}", parent=w)
+            except Exception as e:
+                messagebox.showerror("Bug report", str(e), parent=w)
+
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(8, 0))
+        btn = ttk.Button(row, text="Copy", command=copy)
+        btn.pack(side="left")
+        ttk.Button(row, text="Save zip…", command=save_zip).pack(side="left", padx=6)
+        ttk.Button(row, text="Close", command=w.destroy).pack(side="right")
 
     def open_logs(self):
         self._open(os.path.join(self.data_dir, "logs"))

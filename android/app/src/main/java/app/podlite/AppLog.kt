@@ -109,26 +109,45 @@ object AppLog {
         return sb.toString()
     }
 
-    /** Zip recent logs + device info into cache/reports and return the file. */
-    fun makeReport(ctx: Context, note: String): File {
+    private fun systemInfo(ctx: Context) = listOf(
+        "PodLite ${BuildConfigLite.version(ctx)}",
+        "Created: ${Date()}",
+        "Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})",
+        "Android: ${Build.VERSION.RELEASE} SDK ${Build.VERSION.SDK_INT}",
+        "State: ${deviceState(ctx)}",
+        "Settings: ${Db.get(ctx).allSettings()}",
+        "Podcasts: ${Db.get(ctx).podcasts().size}",
+    )
+
+    private fun sessions(n: Int): List<File> =
+        dir.listFiles { f -> f.name.startsWith("session-") }?.sortedBy { it.name }?.takeLast(n) ?: emptyList()
+
+    /** The end of a log file as text (a log from a bad night can be large). */
+    private fun tail(f: File, max: Long = 1_500_000L): String = f.inputStream().use { input ->
+        val skip = (f.length() - max).coerceAtLeast(0)
+        if (skip > 0) input.skip(skip)
+        input.readBytes().toString(Charsets.UTF_8)
+    }
+
+    /** Plain-text summary of the recent sessions, for pasting into a chat. Run off the main thread. */
+    fun summary(ctx: Context, note: String = ""): String {
+        io.submit(Runnable {}).get() // flush pending writes
+        val logs = sessions(10).map { it.name to tail(it) }
+        return ReportSummary.summarize(logs, systemInfo(ctx), note)
+    }
+
+    /** Zip recent logs + device info + the summary into cache/reports and return the file. */
+    fun makeReport(ctx: Context, note: String, summaryText: String? = null): File {
         i("bug report requested: $note | ${deviceState(ctx)}")
         io.submit(Runnable {}).get() // flush pending writes
         val out = File(File(ctx.cacheDir, "reports").apply { mkdirs() },
             "PodLite-bug-report-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".zip")
-        val info = buildString {
-            appendLine("PodLite ${BuildConfigLite.version(ctx)}")
-            appendLine("Created: ${Date()}")
-            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
-            appendLine("Android: ${Build.VERSION.RELEASE} SDK ${Build.VERSION.SDK_INT}")
-            appendLine("State: ${deviceState(ctx)}")
-            appendLine("Settings: ${Db.get(ctx).allSettings()}")
-            appendLine("Podcasts: ${Db.get(ctx).podcasts().size}")
-            appendLine()
-            appendLine("User note: $note")
-        }
+        val info = (systemInfo(ctx) + listOf("", "User note: $note")).joinToString("\n")
+        val sum = summaryText ?: summary(ctx, note)
         ZipOutputStream(out.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("summary.txt")); z.write(sum.toByteArray()); z.closeEntry()
             z.putNextEntry(ZipEntry("system-info.txt")); z.write(info.toByteArray()); z.closeEntry()
-            dir.listFiles { f -> f.name.startsWith("session-") }?.sortedBy { it.name }?.takeLast(5)?.forEach { f ->
+            sessions(5).forEach { f ->
                 z.putNextEntry(ZipEntry("logs/" + f.name)); f.inputStream().use { it.copyTo(z) }; z.closeEntry()
             }
         }

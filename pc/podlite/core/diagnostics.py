@@ -8,6 +8,8 @@ import sys
 import time
 import zipfile
 
+from . import report_summary
+
 VERSION = "0.2.0"
 KEEP_LOGS = 15
 
@@ -37,8 +39,7 @@ def setup_logging(data_dir):
     return log, path
 
 
-def make_bug_report(data_dir, db, out_path, mpv_exe="", note=""):
-    """Zip recent session logs + environment + settings (no personal file paths beyond app data)."""
+def _system_lines(db, mpv_exe):
     lines = [
         f"PodLite {VERSION}",
         f"Created: {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
@@ -67,10 +68,39 @@ def make_bug_report(data_dir, db, out_path, mpv_exe="", note=""):
     n_pod = db.c.execute("SELECT COUNT(*) FROM podcasts").fetchone()[0]
     n_ep = db.c.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
     lines += [f"Podcasts followed: {n_pod}", f"Episodes stored: {n_ep}"]
+    return lines
+
+
+def _tail(path, limit=1_500_000):
+    with open(path, "rb") as f:
+        size = os.path.getsize(path)
+        if size > limit:
+            f.seek(size - limit)
+        return f.read().decode("utf-8", "replace")
+
+
+def bug_summary(data_dir, db, mpv_exe="", note=""):
+    """Plain-text summary of the recent session logs, for pasting into a chat."""
+    logs = sorted(glob.glob(os.path.join(data_dir, "logs", "session-*.log")))[-10:]
+    sessions = [(os.path.basename(p), _tail(p)) for p in logs]
+    head = [f"PodLite {VERSION}", f"Created: {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
+            f"OS: {platform.platform()}", f"mpv: {mpv_exe or '(not found)'}"]
+    text = report_summary.summarize(sessions, head, note)
+    upd = os.path.join(data_dir, "logs", "update.log")
+    if os.path.isfile(upd):
+        tail = _tail(upd, 20_000).splitlines()[-15:]
+        text += "\n\n== Update log (last lines)\n" + "\n".join("  " + x for x in tail)
+    return text
+
+
+def make_bug_report(data_dir, db, out_path, mpv_exe="", note="", summary=None):
+    """Zip recent session logs + environment + settings + the summary."""
+    lines = _system_lines(db, mpv_exe)
     if note:
         lines += ["", "User note:", note]
     logs = sorted(glob.glob(os.path.join(data_dir, "logs", "session-*.log")))[-4:]
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("summary.txt", summary if summary is not None else bug_summary(data_dir, db, mpv_exe, note))
         z.writestr("system-info.txt", "\n".join(lines))
         for p in logs:
             z.write(p, "logs/" + os.path.basename(p))

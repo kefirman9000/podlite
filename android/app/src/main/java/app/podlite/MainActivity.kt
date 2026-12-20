@@ -8,6 +8,8 @@ import android.content.res.Configuration
 import android.util.Rational
 import android.view.SurfaceView
 import android.widget.FrameLayout
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -979,7 +981,7 @@ class MainActivity : Activity() {
             "Check for updates (build ${Updater.currentBuild(this)})" to { checkUpdate(manual = true) },
             "Export backup (for PC/phone)…" to { exportBackup() },
             "Import backup…" to { importBackup() },
-            "Save bug report…" to { bugReport() },
+            "Bug report…" to { bugReport() },
         ))
     }
 
@@ -1106,19 +1108,66 @@ class MainActivity : Activity() {
             }.setNegativeButton("Later", null).show()
     }
 
-    private fun bugReport() = askText("Bug report", hintText = "What happened? e.g. stopped around 2am") { note ->
-        sendReport(note)
+    /**
+     * Bug report: builds a plain-text summary of the recent logs and shows it with Copy (paste it to
+     * Claude) and Share zip (the full logs). The note is optional.
+     */
+    private fun bugReport() {
+        toast("Reading the logs…")
+        bg {
+            AppLog.i("bug report opened | ${AppLog.deviceState(this)}")
+            val text = AppLog.summary(this)
+            onUi { showReport(text) }
+        }
     }
 
-    private fun sendReport(note: String) {
+    private fun showReport(text: String) {
+        val note = EditText(this).apply {
+            hint = "What happened? (optional, e.g. stopped around 2am)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            maxLines = 3
+        }
+        val body = TextView(this).apply {
+            this.text = text; setTextIsSelectable(true); textSize = 11f; typeface = Typeface.MONOSPACE
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(note)
+            addView(ScrollView(this@MainActivity).apply { addView(body) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    (resources.displayMetrics.heightPixels * 0.5).toInt()))
+        }
+        fun withNote(): Pair<String, String> {
+            val n = note.text.toString().trim()
+            val t = if (n.isEmpty()) text
+                else text.replaceFirst("What happened (user): (not given)", "What happened (user): $n")
+            return n to t
+        }
+        AlertDialog.Builder(this).setTitle("Bug report").setView(box)
+            .setPositiveButton("Copy") { _, _ ->
+                val (n, t) = withNote()
+                AppLog.i("bug report copied: $n")
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(ClipData.newPlainText("PodLite bug report", t))
+                toast("Copied. Paste it into your chat with Claude.")
+            }
+            .setNeutralButton("Share zip") { _, _ -> val (n, t) = withNote(); sendReport(n, t) }
+            .setNegativeButton("Close", null).show()
+    }
+
+    private fun sendReport(note: String, summaryText: String) {
         bg {
-            val f = AppLog.makeReport(this, note)
+            val f = AppLog.makeReport(this, note, summaryText)
             onUi {
                 val uri = FileProvider.getUriForFile(this, "app.podlite.files", f)
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "application/zip"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     putExtra(Intent.EXTRA_SUBJECT, "PodLite bug report")
+                    putExtra(Intent.EXTRA_TEXT, summaryText.take(50_000))
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 startActivity(Intent.createChooser(send, "Send bug report"))

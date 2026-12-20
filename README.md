@@ -26,7 +26,7 @@ How it keeps playing all night:
 - Network drops are retried for up to about 20 minutes instead of giving up.
 - The first time you play something, it asks to be exempt from battery optimization. On Samsung or Xiaomi phones, also set the app's battery mode to **Unrestricted**.
 
-**Bug report:** tap ⋯ → *Save bug report…*. It bundles the last 5 session logs (heartbeat every minute, every pause, focus loss, error and retry), plus Android's own record of why the app last exited, and opens the share sheet.
+**Bug report:** tap ⋯ → *Bug report…*. It reads the recent session logs (heartbeat every minute, every pause, focus loss, error and retry, plus Android's own record of why the app last exited) and shows a short plain-text summary: every time playback stopped unexpectedly, the log went silent mid-play, or a retry never ran, with the lines leading up to it. Tap **Copy** and paste it into a chat with Claude. Typing what happened is optional. **Share zip** sends the full logs too.
 
 **Backup / move between phone and PC:** ⋯ → *Export backup* saves `podlite-backup.json`, and *Import backup* on the other device merges it in. Both apps use the same file. It carries your followed shows, played and in-progress episodes with resume points, playlists and Up Next, radio favorites, and your main settings. Nothing already on the device is deleted.
 
@@ -43,7 +43,7 @@ Usage: tap an episode to play it. Long-press for *Play next*, *Add to Up Next*, 
 ## Windows
 Download `PodLite-windows-*.zip` from Releases (it unzips to a `PodLite` folder), or run it from source with Python 3.10+: `cd pc && python run.py`.
 The release zip includes **mpv**, the audio engine, so it works out of the box. When running from source, it finds mpv installed by winget, scoop, choco or an installer, or you can point it to `mpv.exe`. The app keeps the PC from sleeping while audio plays.
-Use *File → Save bug report…* for the same kind of log bundle.
+Use *File → Bug report…* for the same summary (Copy) and log bundle (Save zip).
 
 Keys: Space play/pause · ←/→ skip · Ctrl+N next · q add to Up Next · Shift+Q play next · p add to playlist · m mark played · Ctrl+↑/↓ reorder · [ ] speed · F5 refresh.
 
