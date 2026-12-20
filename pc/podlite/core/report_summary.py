@@ -38,6 +38,11 @@ HINTS = [
     ("CRASH", "the app crashed"),
     ("Uncaught exception", "the app crashed"),
     ("playback suppressed", "the system muted playback"),
+    ("network lost", "the network dropped"),
+    ("Doze on", "the phone went into deep sleep (Doze)"),
+    ("low memory", "the phone was low on memory"),
+    ("fg=false", "the playback service wasn't running in the foreground"),
+    ("nothing to skip to", "retries ran out with nothing queued"),
 ]
 
 
@@ -86,9 +91,9 @@ def fmt(e):
 def hint_for(lines):
     found = []
     for e in lines:
-        if not is_stop(e[2]) and not e[2].startswith("previous exit"):
-            continue
         for word, h in HINTS:
+            if word == "(user)" and not is_stop(e[2]):
+                continue  # "(user)" on a play line is not a reason for a stop
             if word in e[2] and h not in found:
                 found.append(h)
     return found
@@ -223,7 +228,7 @@ def summarize(sessions, header_lines, note=""):
                 ctx.append(e)
         after = ents[i + 1:i + 1 + CONTEXT_AFTER]
         out += ["", f"== Stop {n}: {x['at']:%a %m-%d %H:%M:%S} ({x['session']})", x["what"]]
-        hints = hint_for(ctx[-4:])
+        hints = hint_for(ctx[-6:])
         if hints:
             out.append("Likely: " + "; ".join(hints))
         out.append("Before:")

@@ -1,8 +1,18 @@
 package app.podlite
 
+import android.app.ActivityManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
+import android.os.PowerManager
+import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -40,6 +50,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     companion object {
         @Volatile var instance: PlaybackService? = null
             private set
+        private val HEADPHONES = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, 26 /* TYPE_BLE_HEADSET */,
+            27 /* TYPE_BLE_SPEAKER */)
     }
 
     lateinit var player: ExoPlayer
@@ -56,6 +69,50 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     private var errorRetries = 0
     private var lastGoodPos = 0L
     private var beats = 0
+    /** When the current run of player errors began (elapsedRealtime), 0 = none. Retries are budgeted by time. */
+    private var errorStreakStart = 0L
+    private var lastPrepareAt = 0L
+    /** Keeps the CPU awake while a retry is waiting, so a sleeping phone doesn't skip it. */
+    private lateinit var retryLock: PowerManager.WakeLock
+    /** Episode queued after the current one, so offline cleanup never deletes its saved file. */
+    @Volatile var queuedNextId: Long? = null
+        private set
+
+    // Auto-resume after an interruption: why and when playback was paused for us (not by the user).
+    private var pausedBy = ""          // "noisy" (headphones/Bluetooth dropped) or "focus" (another app/alarm)
+    private var pausedAt = 0L          // elapsedRealtime
+    private var quietChecks = 0
+    private val RESUME_WINDOW_MS = 10 * 60_000L
+    private lateinit var audio: AudioManager
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+            val heads = added.filter { it.isSink && it.type in HEADPHONES }
+            if (heads.isEmpty()) return
+            AppLog.i("audio output connected: ${heads.joinToString { "${it.productName} (type ${it.type})" }}")
+            if (pausedBy == "noisy" && canAutoResume()) {
+                // Give the Bluetooth link a moment to settle before audio goes to it.
+                handler.postDelayed({ if (pausedBy == "noisy" && canAutoResume()) autoResume("headphones reconnected") }, 2500)
+            }
+        }
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            val heads = removed.filter { it.isSink && it.type in HEADPHONES }
+            if (heads.isNotEmpty()) AppLog.i("audio output disconnected: ${heads.joinToString { "${it.productName} (type ${it.type})" }}")
+        }
+    }
+
+    private val systemEvents = object : BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            val pm = getSystemService(PowerManager::class.java)
+            when (i.action) {
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> AppLog.i("Doze ${if (pm.isDeviceIdleMode) "on" else "off"}")
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> AppLog.i("battery saver ${if (pm.isPowerSaveMode) "on" else "off"}")
+                Intent.ACTION_SCREEN_OFF -> AppLog.i("screen off")
+                Intent.ACTION_SCREEN_ON -> AppLog.i("screen on")
+            }
+        }
+    }
 
     /** Keep retrying flaky network loads for a long time instead of failing (stays in "buffering"). */
     private class PatientRetry : DefaultLoadErrorHandlingPolicy() {
@@ -71,6 +128,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onCreate() {
         super.onCreate()
         db = Db.get(this)
+        audio = getSystemService(AudioManager::class.java)
+        retryLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PodLite:retry").apply { setReferenceCounted(false) }
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(Net.UA)
             .setAllowCrossProtocolRedirects(true) // podcast trackers often bounce http <-> https
@@ -124,7 +184,43 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         restoreLast()
         handler.postDelayed(tick, 10_000)
         WidgetUi.push(this)
+        watchSystem()
     }
+
+    /** Extra log lines for bug reports: deep sleep, battery saver, screen, network, headphones. */
+    private fun watchSystem() {
+        try {
+            val f = IntentFilter().apply {
+                addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            androidx.core.content.ContextCompat.registerReceiver(this, systemEvents, f,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            audio.registerAudioDeviceCallback(deviceCallback, handler)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { AppLog.i("network available") }
+                override fun onLost(network: Network) { AppLog.w("network lost") }
+            }
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb)
+            netCallback = cb
+        } catch (e: Exception) {
+            AppLog.w("system watch failed: $e")
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        AppLog.w("low memory warning (trim level $level)")
+    }
+
+    /** Is this service running as a foreground service right now? (Android can kill it otherwise.) */
+    private fun inForeground(): Boolean? = try {
+        @Suppress("DEPRECATION")
+        getSystemService(ActivityManager::class.java).getRunningServices(50)
+            .firstOrNull { it.service.className == PlaybackService::class.java.name }?.foreground
+    } catch (e: Exception) { null }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -152,6 +248,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         player.prepare()
         player.play()
         errorRetries = 0
+        errorStreakStart = 0
+        lastPrepareAt = SystemClock.elapsedRealtime()
+        clearAutoResume()
         AppLog.i("radio '${st.name}' ${st.url}")
     }
 
@@ -168,6 +267,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onDestroy() {
         AppLog.i("service destroyed at pos=${player.currentPosition / 1000}s")
         handler.removeCallbacksAndMessages(null)
+        if (retryLock.isHeld) retryLock.release()
+        try {
+            unregisterReceiver(systemEvents)
+            audio.unregisterAudioDeviceCallback(deviceCallback)
+            netCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        } catch (_: Exception) {}
         savePosition()
         instance = null
         session.release()
@@ -185,13 +290,18 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         contextPlaylist = context
         val start = if (!ep.played && ep.positionMs > 5000) ep.positionMs - 3000 else 0L
         val items = mutableListOf(item(ep))
-        nextId(id)?.let { n -> db.episode(n)?.let { items += item(it) } }
+        val next = nextId(id)
+        queuedNextId = next
+        next?.let { n -> db.episode(n)?.let { items += item(it) } }
         player.setMediaItems(items, 0, start)
         player.setPlaybackSpeed(db.setting("speed").toFloatOrNull() ?: 1f)
         player.prepare()
         player.play()
         station = null
         errorRetries = 0
+        errorStreakStart = 0
+        lastPrepareAt = SystemClock.elapsedRealtime()
+        clearAutoResume()
         lastGoodPos = start
         remember()
         Downloads.sync(this, id)
@@ -296,10 +406,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             db.nextInPlaylist(ctx, cur)?.takeIf { it != cur }?.let { return it to ctx }
         }
         db.nextInPlaylist(Db.UP_NEXT, cur)?.takeIf { it != cur }?.let { return it to null }
-        val ep = db.episode(cur) ?: return null
-        val list = db.episodesFor(ep.podcastId)
-        val i = list.indexOfFirst { it.id == cur }
-        return list.drop(i + 1).firstOrNull { !it.played }?.let { it.id to null }
+        return showNext(cur)?.let { it to null }
     }
 
     fun setSpeed(s: Float) {
@@ -310,11 +417,14 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     /** Call after Up Next / playlists / auto-play setting change so the queued next item is right. */
     fun refreshNext(sync: Boolean = true) {
+        val cur = currentId
+        val next = cur?.let { nextId(it) }
+        queuedNextId = next // set before the sync, so its saved file is kept
         if (sync) Downloads.sync(this, currentId)
-        val cur = currentId ?: return
+        if (cur == null) return
         val idx = player.currentMediaItemIndex
         if (player.mediaItemCount > idx + 1) player.removeMediaItems(idx + 1, player.mediaItemCount)
-        nextId(cur)?.let { n -> db.episode(n)?.let { player.addMediaItem(item(it)) } }
+        next?.let { n -> db.episode(n)?.let { player.addMediaItem(item(it)) } }
     }
 
     // ================= rules =================
@@ -333,7 +443,18 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         }
         var n = db.nextInPlaylist(Db.UP_NEXT, cur)
         if (n == cur) n = db.nextInPlaylist(Db.UP_NEXT, cur)
-        return n?.takeIf { it != cur }
+        n?.takeIf { it != cur }?.let { return it }
+        // Up Next is empty: carry on with the next unplayed episode of the same show, like the Next button.
+        return showNext(cur)
+    }
+
+    /** The next unplayed episode of the same show after [cur], in the order the show's list uses. */
+    private fun showNext(cur: Long): Long? {
+        val ep = db.episode(cur) ?: return null
+        val list = db.episodesFor(ep.podcastId)
+        val i = list.indexOfFirst { it.id == cur }
+        if (i < 0) return null
+        return list.drop(i + 1).firstOrNull { !it.played && it.id != cur }?.id
     }
 
     private fun finished(id: Long) {
@@ -373,15 +494,23 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             if (player.isPlaying) {
                 savePosition()
                 val pos = player.currentPosition
-                if (pos > lastGoodPos + 30_000) errorRetries = 0
+                if (pos > lastGoodPos + 30_000) { errorRetries = 0; errorStreakStart = 0 }
+                if (retryLock.isHeld) retryLock.release()
                 lastGoodPos = pos
             }
             if (beats % 6 == 0 && NightOwlSchedule.apply(db)) WidgetUi.push(this@PlaybackService)
+            if (pausedBy == "focus" && canAutoResume()) {
+                // Resume once nothing else has been playing for 30 s (the call, alarm or other app is done).
+                quietChecks = if (audio.isMusicActive || audio.mode != AudioManager.MODE_NORMAL) 0 else quietChecks + 1
+                if (quietChecks >= 3) autoResume("the other audio stopped")
+            } else if (pausedBy.isNotEmpty() && !canAutoResume()) {
+                clearAutoResume()
+            }
             if (beats % 6 == 0 && (player.playWhenReady || player.isPlaying)) {
                 AppLog.i("heartbeat #$currentId pos=${player.currentPosition / 1000}s buf=${player.bufferedPosition / 1000}s " +
                         "state=${stateName(player.playbackState)} playing=${player.isPlaying} " +
                         "suppressed=${player.playbackSuppressionReason}" +
-                        if (beats % 60 == 0) " | ${AppLog.deviceState(this@PlaybackService)}" else "")
+                        if (beats % 60 == 0) " fg=${inForeground()} | ${AppLog.deviceState(this@PlaybackService)}" else "")
             }
             handler.postDelayed(this, 10_000)
         }
@@ -401,6 +530,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             if (idx > 0) player.removeMediaItems(0, idx)
             refreshNext()
             errorRetries = 0
+            errorStreakStart = 0
             lastGoodPos = 0
             remember()
         }
@@ -437,6 +567,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             else -> "reason $reason"
         }
         AppLog.i("playWhenReady=$playWhenReady ($why)")
+        when {
+            playWhenReady -> clearAutoResume()
+            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> markPausedBy("noisy")
+            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> markPausedBy("focus")
+            else -> clearAutoResume() // a pause by the user cancels any pending auto-resume
+        }
         WidgetUi.push(this)
     }
 
@@ -446,18 +582,58 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onPlayerError(error: PlaybackException) {
         AppLog.e("player error ${error.errorCodeName} at ${player.currentPosition / 1000}s", error)
-        if (errorRetries >= 10) {
-            AppLog.e("giving up on #$currentId after $errorRetries retries; skipping")
+        val now = SystemClock.elapsedRealtime()
+        if (errorStreakStart == 0L) errorStreakStart = now
+        val elapsed = now - errorStreakStart
+        // Keep trying for 30 min; if there's nothing to skip to, keep trying this episode for 2 hours.
+        val budget = if (player.hasNextMediaItem()) 30 * 60_000L else 2 * 60 * 60_000L
+        if (elapsed > budget) {
+            if (retryLock.isHeld) retryLock.release()
             errorRetries = 0
-            if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.play() }
+            errorStreakStart = 0
+            if (player.hasNextMediaItem()) {
+                AppLog.e("giving up on #$currentId after ${elapsed / 60_000} min of errors; skipping")
+                player.seekToNextMediaItem(); player.prepare(); player.play()
+            } else {
+                AppLog.e("giving up on #$currentId after ${elapsed / 60_000} min of errors; nothing to skip to")
+            }
             return
         }
         errorRetries++
-        val delay = minOf(60_000L, 3_000L * (1L shl (errorRetries - 1)))
-        AppLog.w("retry $errorRetries in ${delay / 1000}s")
+        // An error long after the last attempt (it played or buffered a while): try again straight away.
+        // Errors in quick succession back off, up to a minute apart.
+        val quick = now - lastPrepareAt < 30_000
+        val delay = if (!quick) 0L else minOf(60_000L, 3_000L * (1L shl minOf(errorRetries - 1, 5)))
+        AppLog.w("retry $errorRetries in ${delay / 1000}s (errors for ${elapsed / 1000}s)")
+        // Hold the CPU awake through the wait, or a sleeping phone won't run the retry until morning.
+        retryLock.acquire(delay + 60_000L)
         handler.postDelayed({
-            if (player.playbackState == Player.STATE_IDLE) { player.prepare(); player.play() }
+            if (player.playbackState == Player.STATE_IDLE && player.playWhenReady && player.mediaItemCount > 0) {
+                lastPrepareAt = SystemClock.elapsedRealtime()
+                player.prepare(); player.play()
+            }
         }, delay)
+    }
+
+    // ================= auto-resume =================
+    private fun markPausedBy(why: String) {
+        if (db.setting("auto_resume") == "0") return
+        pausedBy = why
+        pausedAt = SystemClock.elapsedRealtime()
+        quietChecks = 0
+        AppLog.i("will auto-resume for 10 min if the ${if (why == "noisy") "headphones come back" else "other audio stops"}")
+    }
+
+    private fun clearAutoResume() { pausedBy = ""; quietChecks = 0 }
+
+    private fun canAutoResume() = pausedBy.isNotEmpty() && !player.playWhenReady && player.mediaItemCount > 0 &&
+            SystemClock.elapsedRealtime() - pausedAt < RESUME_WINDOW_MS && db.setting("auto_resume") != "0"
+
+    private fun autoResume(why: String) {
+        AppLog.i("auto-resume: $why")
+        clearAutoResume()
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        player.play()
     }
 
     private fun stateName(s: Int) = when (s) {

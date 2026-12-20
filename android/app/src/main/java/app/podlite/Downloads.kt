@@ -45,7 +45,8 @@ object Downloads {
                 .filter { !it.played && it.id != currentId }.take(ahead).forEach { want += it.id }
         }
         wanted = want.toList()
-        keep = want + listOfNotNull(currentId) // never delete the file that's playing
+        // never delete the file that's playing, or the one queued to play after it
+        keep = want + listOfNotNull(currentId, PlaybackService.instance?.queuedNextId)
         worker.execute { runCatching { work(app) }.onFailure { AppLog.w("downloads: $it") } }
     }
 

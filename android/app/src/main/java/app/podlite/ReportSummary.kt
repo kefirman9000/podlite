@@ -47,6 +47,11 @@ object ReportSummary {
         "service destroyed" to "the playback service was shut down",
         "CRASH" to "the app crashed",
         "playback suppressed" to "the system muted playback",
+        "network lost" to "the network dropped",
+        "Doze on" to "the phone went into deep sleep (Doze)",
+        "low memory" to "the phone was low on memory",
+        "fg=false" to "the playback service wasn't running in the foreground",
+        "nothing to skip to" to "retries ran out with nothing queued",
     )
 
     /** One log line. Identity matters (the same line can appear in two lists), so it's a plain class. */
@@ -85,8 +90,10 @@ object ReportSummary {
     private fun hintFor(lines: List<Entry>): List<String> {
         val found = ArrayList<String>()
         for (e in lines) {
-            if (!isStop(e.msg) && !e.msg.startsWith("previous exit")) continue
-            for ((word, h) in HINTS) if (word in e.msg && h !in found) found += h
+            for ((word, h) in HINTS) {
+                if (word == "(user)" && !isStop(e.msg)) continue // "(user)" on a play line is no reason for a stop
+                if (word in e.msg && h !in found) found += h
+            }
         }
         return found
     }
@@ -216,7 +223,7 @@ object ReportSummary {
             out += ""
             out += "== Stop ${n + 1}: ${DAY.format(x.at)} (${x.session})"
             out += x.what
-            val hints = hintFor(ctx.takeLast(4))
+            val hints = hintFor(ctx.takeLast(6))
             if (hints.isNotEmpty()) out += "Likely: " + hints.joinToString("; ")
             out += "Before:"
             ctx.forEach { out += "  " + fmt(it) }

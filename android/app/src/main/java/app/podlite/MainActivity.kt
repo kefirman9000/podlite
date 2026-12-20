@@ -957,6 +957,9 @@ class MainActivity : Activity() {
                 it.toIntOrNull()?.let { v -> db.setSetting("skip_forward", v.toString()); toast("Applies after restart") } } },
             "Store country: ${db.setting("country")}" to { askText("Country code (us, gb, ca…)", db.setting("country")) {
                 db.setSetting("country", it.lowercase().take(2)); discoverCache = null } },
+            "Auto-resume after headphones drop or another app's audio: ${if (db.setting("auto_resume") != "0") "ON" else "OFF"}" to {
+                db.setSetting("auto_resume", if (db.setting("auto_resume") != "0") "0" else "1")
+            },
             "Background playback: ${if (battOk) "unrestricted ✓" else "RESTRICTED — tap to fix"}" to { askBattery(force = true) },
             "Night Owl mode: ${if (nightOwl) "ON" else "OFF"}" to { db.setSetting("night_owl", if (nightOwl) "0" else "1"); recreate() },
             "Night Owl schedule: ${owlSchedLabel()}" to { owlScheduleMenu() },
@@ -1094,8 +1097,10 @@ class MainActivity : Activity() {
             if (force) toast("Already unrestricted")
             return
         }
-        if (!force && db.setting("asked_battery") == "1") return
-        db.setSetting("asked_battery", "1")
+        // Ask again every 3 days until it's allowed: a restricted app gets frozen at night.
+        val last = db.setting("asked_battery").toLongOrNull() ?: 0L // older builds stored "1"
+        if (!force && System.currentTimeMillis() - last < 3 * 24 * 3600_000L) return
+        db.setSetting("asked_battery", System.currentTimeMillis().toString())
         AlertDialog.Builder(this).setTitle("Play all night")
             .setMessage("To keep playing for hours with the screen off, allow PodLite to run without battery restrictions. " +
                     "Some phones (Samsung, Xiaomi…) also need it set to “Unrestricted” in the app's battery settings.")

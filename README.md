@@ -23,8 +23,10 @@ Every push to `main` builds a signed APK on GitHub Actions and attaches it to a 
 How it keeps playing all night:
 - Playback runs in a foreground media service with a notification, a wake lock and a Wi-Fi lock.
 - The next episode is pre-queued, so the switch happens without the app waking up.
-- Network drops are retried for up to about 20 minutes instead of giving up.
-- The first time you play something, it asks to be exempt from battery optimization. On Samsung or Xiaomi phones, also set the app's battery mode to **Unrestricted**.
+- Network drops are retried for 30 minutes (2 hours when there's nothing to skip to), and the phone is kept awake while a retry waits, so a sleeping phone doesn't miss it.
+- When Up Next runs out, auto-play carries on with the next unplayed episode of the same show.
+- If headphones or a Bluetooth speaker drop out, or another app or an alarm takes the audio, it resumes by itself when they come back or the other audio stops, within 10 minutes (⋯ → *Auto-resume…* turns this off).
+- Until it's exempt from battery optimization, it asks again every few days. On Samsung or Xiaomi phones, also set the app's battery mode to **Unrestricted**.
 
 **Bug report:** tap ⋯ → *Bug report…*. It reads the recent session logs (heartbeat every minute, every pause, focus loss, error and retry, plus Android's own record of why the app last exited) and shows a short plain-text summary: every time playback stopped unexpectedly, the log went silent mid-play, or a retry never ran, with the lines leading up to it. Tap **Copy** and paste it into a chat with Claude. Typing what happened is optional. **Share zip** sends the full logs too.
 
