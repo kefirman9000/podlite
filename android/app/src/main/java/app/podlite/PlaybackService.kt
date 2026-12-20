@@ -499,6 +499,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 lastGoodPos = pos
             }
             if (beats % 6 == 0 && NightOwlSchedule.apply(db)) WidgetUi.push(this@PlaybackService)
+            checkSleep()
             if (pausedBy == "focus" && canAutoResume()) {
                 // Resume once nothing else has been playing for 30 s (the call, alarm or other app is done).
                 quietChecks = if (audio.isMusicActive || audio.mode != AudioManager.MODE_NORMAL) 0 else quietChecks + 1
@@ -567,6 +568,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             else -> "reason $reason"
         }
         AppLog.i("playWhenReady=$playWhenReady ($why)")
+        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && sleepEndOfEpisode) {
+            AppLog.i("sleep timer: paused at the end of the episode")
+            sleepEndOfEpisode = false
+            player.pauseAtEndOfMediaItems = false
+        }
+        if (!playWhenReady && fading) { sleepAt = 0; stopFade() } // paused during the fade: timer done
         when {
             playWhenReady -> clearAutoResume()
             reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> markPausedBy("noisy")
@@ -613,6 +620,69 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 player.prepare(); player.play()
             }
         }, delay)
+    }
+
+    // ================= sleep timer =================
+    /** elapsedRealtime when playback pauses; 0 = no timed sleep. */
+    var sleepAt = 0L
+        private set
+    /** Pause when the current episode ends. */
+    var sleepEndOfEpisode = false
+        private set
+    private val FADE_MS = 30_000L
+    private var fading = false
+
+    /** [ms] from now (null = off), or pause at the end of this episode. */
+    fun setSleepTimer(ms: Long?, endOfEpisode: Boolean = false) {
+        stopFade()
+        sleepEndOfEpisode = endOfEpisode
+        player.pauseAtEndOfMediaItems = endOfEpisode
+        sleepAt = if (ms != null && ms > 0) SystemClock.elapsedRealtime() + ms else 0L
+        AppLog.i("sleep timer: " + when {
+            endOfEpisode -> "end of episode"
+            sleepAt > 0 -> "${ms!! / 60_000} min"
+            else -> "off"
+        })
+    }
+
+    /** "off", "end of episode", or "23 min left". */
+    fun sleepLabel(): String = when {
+        sleepEndOfEpisode -> "end of episode"
+        sleepAt > 0 -> "${((sleepAt - SystemClock.elapsedRealtime()).coerceAtLeast(0) + 59_999) / 60_000} min left"
+        else -> "off"
+    }
+
+    /** Called from the 10-second tick: start the fade in the last 30 seconds. */
+    private fun checkSleep() {
+        if (sleepAt == 0L || fading) return
+        if (!player.playWhenReady) {
+            // Paused anyway; the timer keeps counting, and runs out quietly if it's still paused then.
+            if (SystemClock.elapsedRealtime() >= sleepAt) { sleepAt = 0; AppLog.i("sleep timer: ran out while paused") }
+            return
+        }
+        if (sleepAt - SystemClock.elapsedRealtime() <= FADE_MS) { fading = true; handler.post(fade) }
+    }
+
+    private val fade = object : Runnable {
+        override fun run() {
+            if (!fading) return
+            val left = sleepAt - SystemClock.elapsedRealtime()
+            if (left <= 0) {
+                AppLog.i("sleep timer: paused")
+                sleepAt = 0
+                stopFade()
+                player.pause()
+                return
+            }
+            player.volume = (left.toFloat() / FADE_MS).coerceIn(0f, 1f)
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private fun stopFade() {
+        fading = false
+        handler.removeCallbacks(fade)
+        player.volume = 1f
     }
 
     // ================= auto-resume =================

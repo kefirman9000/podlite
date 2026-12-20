@@ -945,6 +945,7 @@ class MainActivity : Activity() {
         val pm = getSystemService(PowerManager::class.java)
         val battOk = pm.isIgnoringBatteryOptimizations(packageName)
         menuDialog("PodLite ${BuildConfigLite.version(this)}", listOf(
+            "Sleep timer: ${PlaybackService.instance?.sleepLabel() ?: "off"}" to { sleepMenu() },
             "Refresh all feeds" to { refreshFeeds(false) },
             "Add feed by URL" to { addFeedUrl() },
             "Auto-play next: ${if (auto) "ON" else "OFF"}" to {
@@ -986,6 +987,32 @@ class MainActivity : Activity() {
             "Import backup…" to { importBackup() },
             "Bug report…" to { bugReport() },
         ))
+    }
+
+    // ================= sleep timer =================
+    private fun sleepMenu() {
+        val s = PlaybackService.instance ?: run { toast("Play something first"); return }
+        val mins = listOf(15, 30, 45, 60, 90, 120)
+        menuDialog("Sleep timer (now: ${s.sleepLabel()})",
+            listOf<Pair<String, () -> Any?>>("Off" to { s.setSleepTimer(null) }) +
+            mins.map { m -> (if (m < 60) "$m minutes" else if (m == 60) "1 hour" else "${m / 60.0} hours".replace(".0 ", " ")) to
+                    { s.setSleepTimer(m * 60_000L); toast("Pausing in $m min, with a fade") } } +
+            listOf<Pair<String, () -> Any?>>(
+                "End of this episode" to { s.setSleepTimer(null, endOfEpisode = true); toast("Pausing when this episode ends") },
+                "At a time…" to {
+                    askText("Pause at (e.g. 1:00 or 23:30)") { t ->
+                        val m = NightOwlSchedule.parse(t)
+                        if (m == null) toast("Use a time like 1:00 or 23:30") else {
+                            val now = Calendar.getInstance()
+                            val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+                            val diff = ((m - nowMin) % 1440 + 1440) % 1440
+                            val ms = (if (diff == 0) 1440 else diff) * 60_000L - now.get(Calendar.SECOND) * 1000L
+                            s.setSleepTimer(ms)
+                            toast("Pausing at ${NightOwlSchedule.fmt(m)}")
+                        }
+                    }
+                },
+            ))
     }
 
     // ================= backup =================

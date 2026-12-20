@@ -18,7 +18,9 @@ A small, text-only podcast and internet-radio player for Android and Windows: no
 **Features:** follow shows (tap **+**), search, Up Next and custom playlists, auto-play, resume where you left off, Top charts by genre (refreshed daily), Discover suggestions based on the genres you follow, **internet radio** with favorites, video podcasts with **picture-in-picture**, an optional **visualizer**, a custom **accent color** (neon green by default), **Night Owl mode** (pure black and dim red; on Android it also dims the screen) that can switch on and off **on a schedule**, **save for offline** (the playing episode plus the next few in Up Next are downloaded, so a dropped connection doesn't stop playback), a **home-screen widget**, **in-app updates**, and a one-tap bug report.
 
 ## Android
-Every push to `main` builds a signed APK on GitHub Actions and attaches it to a new **Release**. Install it on the phone; later builds install over it.
+Every push to `main` builds a signed APK on GitHub Actions and attaches it to a new **Release**. Install it on the phone; later builds install over it. Only builds of `main` become releases.
+
+**Signing:** `android/app/podlite.keystore` is the original key, and it is public. When the repository secrets `PODLITE_KEYSTORE_B64` (the private keystore, base64) and `PODLITE_KEYSTORE_PASSWORD` are set, CI rotates the APK to that private key with APK Signature Scheme v3 key rotation: phones on Android 9+ update normally and from then on only accept updates signed with the private key. Keep a backup of the private keystore; without it, the app can't be updated and has to be reinstalled.
 
 How it keeps playing all night:
 - Playback runs in a foreground media service with a notification, a wake lock and a Wi-Fi lock.
@@ -33,6 +35,8 @@ How it keeps playing all night:
 **Backup / move between phone and PC:** ⋯ → *Export backup* saves `podlite-backup.json`, and *Import backup* on the other device merges it in. Both apps use the same file. It carries your followed shows, played and in-progress episodes with resume points, playlists and Up Next, radio favorites, and your main settings. Nothing already on the device is deleted.
 
 **Widget:** long-press the home screen → Widgets → PodLite. It has ↺ 15s back, ▶/❚❚, and ⏭ next. Play resumes your last episode where you left off, or starts Up Next. Tap the title to open the app.
+
+**Sleep timer:** ⋯ → *Sleep timer* (Android) or ⋯ → *Sleep timer* (Windows): 15 minutes to 2 hours, the end of this episode, or a clock time like 1:00. The last 30 seconds fade out.
 
 **Night Owl schedule:** ⋯ → *Night Owl schedule* (Android) or *Settings* (Windows). Default hours are 22:00–07:00. Switching Night Owl by hand in between still works; the schedule takes over again at the next start or end time.
 

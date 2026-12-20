@@ -491,6 +491,7 @@ class App:
         m.add_command(label="Export OPML…", command=self.export_opml)
         m.add_separator()
         m.add_command(label="Settings…", command=self.settings)
+        m.add_cascade(label=f"Sleep timer ({self.sleep_label()})", menu=self._sleep_menu(m))
         m.add_cascade(label="Accent color", menu=self._accent_menu(m))
         m.add_command(label=("✓ " if self.db.get("night_owl") == "1" else "") + "Night Owl mode    Ctrl+L",
                       command=self.toggle_night)
@@ -870,7 +871,82 @@ class App:
         if res == "RETRY":
             self._retry()
             return
+        if self.sleep_eoe:
+            self.sleep_eoe = False
+            self.log.info("sleep timer: paused at the end of the episode")
+            self.root.after(600, lambda: self.player.set_pause(True))
+            self.set_status("Sleep timer: paused")
         self._after_track_change()
+
+    # ================= sleep timer =================
+    sleep_at = 0.0      # time.monotonic() when playback pauses; 0 = off
+    sleep_eoe = False   # pause when the current episode ends
+    SLEEP_FADE = 30.0
+
+    def sleep_label(self):
+        if self.sleep_eoe:
+            return "end of episode"
+        if self.sleep_at:
+            return f"{int(max(0, self.sleep_at - time.monotonic()) + 59) // 60} min left"
+        return "off"
+
+    def _sleep_menu(self, parent):
+        m = tk.Menu(parent, tearoff=False)
+        m.add_command(label="Off", command=lambda: self.set_sleep(None))
+        for mins, label in ((15, "15 minutes"), (30, "30 minutes"), (45, "45 minutes"), (60, "1 hour"),
+                            (90, "1.5 hours"), (120, "2 hours")):
+            m.add_command(label=label, command=lambda s=mins * 60: self.set_sleep(s))
+        m.add_command(label="End of this episode", command=lambda: self.set_sleep(None, eoe=True))
+        m.add_command(label="At a time…", command=self._sleep_at_time)
+        return m
+
+    def _sleep_at_time(self):
+        t = simpledialog.askstring("Sleep timer", "Pause at (e.g. 1:00 or 23:30)", parent=self.root)
+        if not t:
+            return
+        m = schedule.parse_hhmm(t)
+        if m is None:
+            messagebox.showwarning("Sleep timer", "Use a time like 1:00 or 23:30.")
+            return
+        now = datetime.now()
+        diff = (m - (now.hour * 60 + now.minute)) % 1440 or 1440
+        self.set_sleep(diff * 60 - now.second)
+
+    def set_sleep(self, secs, eoe=False):
+        """secs from now (None = off), or pause at the end of this episode."""
+        self._sleep_fading = False
+        self.player.set_volume(float(self.db.get("volume") or 100))
+        self.sleep_eoe = eoe
+        self.sleep_at = time.monotonic() + secs if secs else 0.0
+        self.log.info("sleep timer: %s", "end of episode" if eoe else f"{secs // 60} min" if secs else "off")
+        self.set_status(f"Sleep timer: {self.sleep_label()}")
+        if self.sleep_at:
+            self.root.after(1000, self._sleep_tick)
+
+    def _sleep_tick(self):
+        if not self.sleep_at:
+            return
+        left = self.sleep_at - time.monotonic()
+        playing = bool(self.pb.status) and not self.pb.status.get("idle") and not self.pb.status.get("paused")
+        vol = float(self.db.get("volume") or 100)
+        if left <= 0:
+            self.sleep_at = 0.0
+            self._sleep_fading = False
+            if playing:
+                self.player.set_pause(True)
+                self.log.info("sleep timer: paused")
+                self.set_status("Sleep timer: paused")
+            else:
+                self.log.info("sleep timer: ran out while paused")
+            self.root.after(1500, lambda: self.player.set_volume(vol))
+            return
+        if left <= self.SLEEP_FADE and playing:
+            self._sleep_fading = True
+            self.player.set_volume(vol * left / self.SLEEP_FADE)
+        elif getattr(self, "_sleep_fading", False):
+            self._sleep_fading = False  # paused during the fade: back to full volume
+            self.player.set_volume(vol)
+        self.root.after(500 if left <= self.SLEEP_FADE + 1 else 1000, self._sleep_tick)
 
     def _on_play_error(self, msg):
         self.log.warning("play error: %s", msg)

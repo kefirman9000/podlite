@@ -23,6 +23,32 @@ jobs:
       - name: Build APK
         working-directory: android
         run: gradle :app:assembleRelease --stacktrace
+      # The old key (android/app/podlite.keystore) is public, so builds rotate to a private key kept in
+      # GitHub secrets (APK Signature Scheme v3 key rotation). Phones with an older build update normally
+      # and switch to the new key; after that, nothing signed only with the old key can update them.
+      # Without the secrets, the APK stays signed with the old key as before.
+      - name: Sign with the private key
+        env:
+          KS_B64: ${{ secrets.PODLITE_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.PODLITE_KEYSTORE_PASSWORD }}
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::warning::Signing secrets not set: this APK is signed with the old public key only."
+            exit 0
+          fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "Using $BT"
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/new.p12"
+          OLD="--ks android/app/podlite.keystore --ks-pass pass:podlite --ks-key-alias podlite --key-pass pass:podlite"
+          NEW="--ks $RUNNER_TEMP/new.p12 --ks-pass env:KS_PASS --ks-key-alias podlite --key-pass env:KS_PASS"
+          # Lineage: old key vouches for the new one; the old key may not roll an updated phone back.
+          "$BT/apksigner" rotate --out "$RUNNER_TEMP/lineage" --old-signer $OLD --set-rollback false --new-signer $NEW
+          "$BT/apksigner" sign $OLD --next-signer $NEW --lineage "$RUNNER_TEMP/lineage" \
+            --rotation-min-sdk-version 28 "$APK"
+          rm -f "$RUNNER_TEMP/new.p12"
+          "$BT/apksigner" verify -v --print-certs "$APK" | grep -E "^Verified|Signer|SHA-256"
+          "$BT/apksigner" lineage --in "$APK" --print-certs
       - name: Rename APK
         run: cp android/app/build/outputs/apk/release/app-release.apk PodLite-${{ github.run_number }}.apk
       - uses: actions/upload-artifact@v4
@@ -85,6 +111,8 @@ jobs:
 
   release:
     needs: [android, windows]
+    # Only builds of main become releases (phones and PCs install the latest release as an update).
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
